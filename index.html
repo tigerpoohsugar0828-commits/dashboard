@@ -375,6 +375,7 @@ body{padding-left:184px;}
 [data-xa-fit] td[data-xa-td]:first-child{white-space:normal!important;min-width:110px;position:static!important;box-shadow:none!important;}
 [data-xa-fit] th{position:static!important;box-shadow:none!important;}
 @media (min-width:900px){.grad-top-grid:has(> :nth-child(3)){grid-template-columns:repeat(3,minmax(0,1fr))!important}}
+@media (min-width:681px){.grad-top-grid.g4{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
 </style>
 </head>
 <body>
@@ -3294,13 +3295,17 @@ function _progLandingCard(gradYM,phase){
   const nk=s=>String(s||'').replace(/[\s　]/g,'');
   const now=new Date();now.setHours(23,59,59,0);
   const all=[];
-  (typeof nppAllRows!=='undefined'?nppAllRows:[]).filter(r=>!r._dupPP2&&!r._isOutlier).forEach(r=>{const s=toD(r._progStart||r._start||r._step1d);if(s)all.push({r,s,d:toD(r._step18raw)});});
+  // ボード（60日以内STEP18完了率）と同じ対象：新投稿はSTEP1完了日が起点、投稿プログラム②は開始日が起点。同じ人の重複はまとめない
+  (typeof nppAllRows!=='undefined'?nppAllRows:[]).filter(r=>!r._dupPP2).forEach(r=>{const s=toD(r._step1d);if(s)all.push({r,s,d:toD(r._step18raw)});});
   (typeof post2026AllRows!=='undefined'?post2026AllRows:[]).filter(r=>!r._isOutlier).forEach(r=>{const s=toD(r._start);if(s)all.push({r,s,d:toD(r._step18d)});});
   // 同じ人が両方にいる場合は完了している方を優先して1人1件
-  const pick={};all.forEach(x=>{const k=nk(x.r._name)+'|'+ymOf(x.s);const c=pick[k];if(!c||(x.d&&!c.d))pick[k]=x;});
-  const L=Object.values(pick);
+  const L=all;
+  // 完了日が開始日より前の記録は完了として数えない（ボードと同じ）
+  L.forEach(x=>{if(x.d&&x.d<new Date(x.s.getFullYear(),x.s.getMonth(),x.s.getDate()))x.d=null;});
   const cur=L.filter(x=>ymOf(x.s)===sm);if(!cur.length)return '';
+  // ボードと同じ日数の数え方（開始日→完了日の日数を四捨五入して60日以内）
   const end60=x=>new Date(x.s.getFullYear(),x.s.getMonth(),x.s.getDate()+DD,23,59,59);
+  const in60=x=>!!(x.d&&Math.round((x.d-x.s)/86400000)<=DD);
   // ある時点までに完了していたSTEP（サブステップは最後まで終えて完了）
   const stepAt=(r,t)=>{if(!r._sd)return 0;const sub={};Object.keys(r._sd).forEach(k=>{const m=k.match(/^STEP(\d+)(?:-(\d+))?完了日$/);if(!m)return;const n=+m[1],s=m[2]?+m[2]:0;(sub[n]=sub[n]||[]).push([s,k]);});
     let mx=0;Object.keys(sub).forEach(n=>{const last=sub[n].sort((a,b)=>b[0]-a[0])[0][1];const d=toD(r._sd[last]);if(d&&d<=t)mx=Math.max(mx,+n);});return mx;};
@@ -3310,11 +3315,11 @@ function _progLandingCard(gradYM,phase){
   const hist=L.filter(x=>ymOf(x.s)<sm&&ymOf(x.s)>='2026/01'&&end60(x)<now);
   const cache={};
   const prob=(e,b)=>{const k=e+'|'+b;if(k in cache)return cache[k];
-    let n=0,ok=0;hist.forEach(x=>{const t=new Date(x.s.getFullYear(),x.s.getMonth(),x.s.getDate()+e,23,59,59);if(x.d&&x.d<=t)return;if(band(stepAt(x.r,t))!==b)return;n++;if(x.d&&x.d<=end60(x))ok++;});
+    let n=0,ok=0;hist.forEach(x=>{const t=new Date(x.s.getFullYear(),x.s.getMonth(),x.s.getDate()+e,23,59,59);if(x.d&&x.d<=t)return;if(band(stepAt(x.r,t))!==b)return;n++;if(in60(x))ok++;});
     return cache[k]=n>=5?ok/n:null;};
   let done60=0,late=0,over=0,exp=0;const bk={};BANDS.forEach(b=>bk[b]={n:0,e:0,ps:[]});
   cur.forEach(x=>{const e60=end60(x);
-    if(x.d&&x.d<=e60){done60++;return;}
+    if(in60(x)){done60++;return;}
     if(x.d){late++;return;}
     if(e60<now){over++;return;}
     const e=Math.max(0,Math.floor((now-x.s)/86400000));const b=band(stepAt(x.r,now));const p=prob(e,b)??prob(Math.min(e+5,DD-1),b)??0;
@@ -4115,7 +4120,7 @@ function _renderKPIPhaseBanner(gradYM){
         <div style="display:flex;justify-content:space-between;font-size:12px;opacity:.8;margin-top:6px;"><span>${hasV?pct+'%':'—'}</span><span>目標 ${targetPct!=null?targetPct+'%':'—'}</span></div>
       </div>`;
     };
-    let heroCard='',secondaryCard='',postBasedCard='',compact=false;
+    let heroCard='',secondaryCard='',postBasedCard='',tenPostCard='',compact=false;
     // 6月卒業のみ万垢率目標を19%に（7月以降は各フェーズ既定値）
     const mansokuTarget=phase.kpiMansoku;
     // 投稿した人（初投稿完了日あり）を分母にした万垢率（KGIの参考指標）
@@ -4139,13 +4144,19 @@ function _renderKPIPhaseBanner(gradYM){
         const _nk30=s=>String(s||'').replace(/[\s　]/g,'');const _ks30=n=>{const s=String(n||'');return [_nk30(s),_nk30(s.replace(/[（(].*?[）)]/g,'')),_nk30((s.match(/[（(](.*?)[）)]/)||[])[1]||''),...s.split('/').map(_nk30)].filter(Boolean);};
         if(!window._ps30Idx||window._ps30Idx._n!==(typeof postStandaloneRows!=='undefined'?postStandaloneRows.length:0)){const I={_n:(typeof postStandaloneRows!=='undefined'?postStandaloneRows.length:0)};(typeof postStandaloneRows!=='undefined'?postStandaloneRows:[]).forEach(p=>_ks30(p._name).forEach(k=>{if(!I[k])I[k]=p;}));window._ps30Idx=I;}
         const _toD30=v=>{if(v==null||v==='')return null;const d=v instanceof Date?v:new Date(v);return isNaN(d)||d.getFullYear()<2000?null:d;};
-        const _posts30=r=>{let p=null;for(const k of _ks30(r._name))if(window._ps30Idx[k]){p=window._ps30Idx[k];break;}if(!p||!p._posts)return 0;const g=_toD30(r._gradDate)||new Date(_gyP,_gmP,0);const ge=new Date(g.getFullYear(),g.getMonth(),g.getDate(),23,59,59);const lim=ge<_nowP?ge:_nowP;return p._posts.map(_toD30).filter(d=>d&&d<=lim).length;};
+        const _posts30=r=>{let p=null;for(const k of _ks30(r._name))if(window._ps30Idx[k]){p=window._ps30Idx[k];break;}const ov=r._postOverride?(r._postCount||0):0;if(!p||!p._posts)return ov;const g=_toD30(r._gradDate)||new Date(_gyP,_gmP,0);const ge=new Date(g.getFullYear(),g.getMonth(),g.getDate(),23,59,59);const lim=ge<_nowP?ge:_nowP;return Math.max(ov,p._posts.map(_toD30).filter(d=>d&&d<=lim).length);};
         const _r30=_csRows.filter(r=>_posts30(r)>=30);const _m30=_r30.filter(_isMankuP).length;
         const _p30Pct=_r30.length?+(_m30/_r30.length*100).toFixed(1):null;
         const _d30={grad:180,phase4:150,phase3:120,phase2:90}[phase.id]||180;
         const _M30F=(typeof GAP_M30!=='undefined'&&GAP_M30[gradYM]!=null)?GAP_M30[gradYM]:50.0;
         const _t30=(_d30===180||typeof _gapFrac!=='function')?_M30F:+Math.min(100,_M30F*_gapFrac('mk',_d30)/Math.max(.01,_gapFrac('p30',_d30))).toFixed(1);
         postBasedCard=_navyMetric({label:'30投稿以上の万垢率',refTag:'30投稿以上を分母',hasV:_p30Pct!==null,pct:_p30Pct,count:_m30,denom:_r30.length,targetPct:_t30});
+        // 10投稿以上した人の万垢率。目標は30投稿以上の目標×0.77（7月卒業の実績：10投稿した人39.8%÷30投稿した人51.4%。月別目標値一覧のサポマネと同じ）
+        const _r10=_csRows.filter(r=>_posts30(r)>=10);const _m10=_r10.filter(_isMankuP).length;
+        const _p10Pct=_r10.length?+(_m10/_r10.length*100).toFixed(1):null;
+        const _M10F=+(_M30F*39.8/51.4).toFixed(1);
+        const _t10=(_d30===180||typeof _gapFrac!=='function')?_M10F:+Math.min(100,_M10F*_gapFrac('mk',_d30)/Math.max(.01,_gapFrac('p10',_d30))).toFixed(1);
+        tenPostCard=_navyMetric({label:'10投稿以上の万垢率',refTag:'10投稿以上を分母',hasV:_p10Pct!==null,pct:_p10Pct,count:_m10,denom:_r10.length,targetPct:_t10});
       }
     }
     const _finalKgi=_getPhaseForCohort(KGI_KPI_PHASES[5],gradYM).kpiMansoku;
@@ -4201,10 +4212,10 @@ function _renderKPIPhaseBanner(gradYM){
       }
     }
     if(heroCard){
-      const _cardCount=[heroCard,postBasedCard,secondaryCard].filter(Boolean).length;
+      const _cardCount=[heroCard,postBasedCard,secondaryCard,tenPostCard].filter(Boolean).length;
       const cols2=compact||!secondaryCard;
       const _gridStyle=_cardCount===1?' style="grid-template-columns:1fr;"':'';
-      phaseTop=`<div class="grad-top-grid${_cardCount===1?'':(cols2?' cols2':'')}"${_gridStyle}>${heroCard}${postBasedCard}${secondaryCard}</div>${window._postGradStrip||''}`;window._postGradStrip='';
+      phaseTop=`<div class="grad-top-grid${_cardCount===1?'':(_cardCount===4?' g4':(cols2?' cols2':''))}"${_gridStyle}>${heroCard}${postBasedCard}${secondaryCard}${tenPostCard}</div>${window._postGradStrip||''}`;window._postGradStrip='';
     }
     if(phase.kpi5000!==null||phase.kpi3000!==null||phase.kpi1000!==null){
       // KPI②カードは達成=赤・未達=青・データなし=グレーの色付き背景（白文字）
@@ -4469,21 +4480,21 @@ function _renderKPIPhaseBanner(gradYM){
       const _validFollowerRows=_effBase.filter(r=>r._todayFollower!=null);
       const _outlierNoFollowerN=_effBase.length-_validFollowerRows.length;
       window._effLowRows=_validFollowerRows.map(r=>({...r,_effPosts:_pcOf(r)}));
-      const _low=(min)=>window._effLowRows.filter(r=>r._effPosts!=null&&r._effPosts>=min&&r._todayFollower<1000).length;
-      const low10=_low(10), low30=_low(30);
+      const _low=(min,mx)=>window._effLowRows.filter(r=>r._effPosts!=null&&r._effPosts>=min&&r._todayFollower<mx).length;
+      const low10=_low(10,500), low30=_low(30,1000);
       const _fTot=_validFollowerRows.length;
-      const _effCard=(min,cnt,accent)=>{
+      const _effCard=(min,cnt,accent,mx)=>{const mxl=mx.toLocaleString();
         const p=_fTot?(cnt/_fTot*100).toFixed(1):'0.0';
-        return `<div onclick="showEffortLowList(${min},'${min}投稿以上・フォロワー1,000人未満')" style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px 20px;cursor:pointer;display:flex;flex-direction:column;">
-          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:8px;"><span style="font-size:14px;font-weight:700;color:#1d1f29;">${min}投稿以上 × 1,000人未満<span style="font-size:11px;color:#b3b7c0;margin-left:6px;">→名前一覧</span></span></div>
+        return `<div onclick="showEffortLowList(${min},'${min}投稿以上・フォロワー${mxl}人未満',${mx})" style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px 20px;cursor:pointer;display:flex;flex-direction:column;">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:8px;"><span style="font-size:14px;font-weight:700;color:#1d1f29;">${min}投稿以上 × ${mxl}人未満<span style="font-size:11px;color:#b3b7c0;margin-left:6px;">→名前一覧</span></span></div>
           <div style="font-size:40px;font-weight:800;line-height:1;color:${accent};font-feature-settings:'tnum' 1;">${cnt}<span style="font-size:20px;">人</span></div>
           <div style="font-size:13px;color:#6c707b;margin-top:8px;">対象 ${_fTot}人中 ${p}%（投稿してるのに伸び悩み）</div>
         </div>`;
       };
       effortSection=`<div style="background:#fbfaf8;border:1px solid var(--border);border-radius:14px;padding:18px 20px;">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">${_ICO_BAR}<span style="font-size:15px;font-weight:700;color:#1d1f29;">投稿しているのに伸びていない</span></div>
-        <div style="font-size:11px;color:var(--muted);margin-bottom:16px;">投稿数は多いがフォロワー1,000人未満の人数・割合（カードをタップで一覧）。フォロワーのデータが無い人は外れ値として対象から除外。</div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;">${_effCard(10,low10,'#bb4b4b')}${_effCard(30,low30,'#963636')}</div>
+        <div style="font-size:11px;color:var(--muted);margin-bottom:16px;">10投稿以上でフォロワー500人未満、30投稿以上でフォロワー1,000人未満の人数・割合（カードをタップで一覧）。フォロワーのデータが無い人は外れ値として対象から除外。</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;">${_effCard(10,low10,'#bb4b4b',500)}${_effCard(30,low30,'#963636',1000)}</div>
       </div>`;
     }
     // ── 各閾値（1,000/3,000/5,000人）到達者数の推移（横軸=初投稿からの経過日数・5日単位／縦軸=累計到達人数）──
@@ -5140,6 +5151,7 @@ function processPostData(raw){
 //  POST STANDALONE（投稿数型スプシ専用）
 // ════════════════════════════════════════
 function processPostDataStandalone(raw, fname='投稿数データ'){
+  setTimeout(()=>{try{_applyPostOverrides();}catch(e){}},0);
   // 最大投稿数を自動検出（1〜60投稿目）
   // ※KDI目標が43投稿のため60まで検索（30では不足）
   const maxPosts=(()=>{
@@ -9833,14 +9845,14 @@ function showGenreFollowerAchievers(genre){
 }
 
 // 投稿数しきい値以上 かつ 1000フォロワー未満（投稿してるのに伸びてない人）の一覧
-function showEffortLowList(minPosts,label){
+function showEffortLowList(minPosts,label,maxF){maxF=maxF||1000;
   const _pmap={};
   (typeof postStandaloneRows!=='undefined'?postStandaloneRows:[]).forEach(r=>{const k=(r._name||'').trim();if(k&&r._postCount!=null)_pmap[k]=r._postCount;});
   // フォロワーのデータが無い人は外れ値として除外（カードと同じ対象：CS数値管理シートのこの卒業月）
   const src=(window._effLowRows&&window._effLowRows.length)?window._effLowRows:_activeFCohortRows.map(r=>({...r,_effPosts:_pmap[(r._name||'').trim()]??null}));
-  const rows=src.filter(r=>r._todayFollower!=null&&r._effPosts!=null&&r._effPosts>=minPosts&&r._todayFollower<1000)
+  const rows=src.filter(r=>r._todayFollower!=null&&r._effPosts!=null&&r._effPosts>=minPosts&&r._todayFollower<maxF)
     .map(r=>({...r,_postCount:r._effPosts})).sort((a,b)=>(b._effPosts||0)-(a._effPosts||0));
-  _renderFollowerListModal(rows,label,`${rows.length}名 ／ 投稿数の多い順（フォロワー1,000人未満）`,{barColor:'#bb4b4b',metric:'posts'});
+  _renderFollowerListModal(rows,label,`${rows.length}名 ／ 投稿数の多い順（フォロワー${maxF.toLocaleString()}人未満）`,{barColor:'#bb4b4b',metric:'posts'});
 }
 
 function closeFollowerRangeModal(){
@@ -10942,9 +10954,53 @@ function _meiboFindCol(headers, ...keywords){
 }
 
 // ── CS数値管理（新）：卒業月ごとのファネルデータ（プログラム開始日〜万垢達成）──
+// ══ 投稿数の手動補正（例外）══
+// ユーザー名の変更などで投稿数シートに反映されていない生徒を、元のシートが直るまでの間だけ補う。
+// posts：実際の投稿数（これより少ない場合だけ上書き）／ig：Instagramのユーザー名（空欄のときだけ補う）
+// シートが直ったら、この一覧から消してください。
+const POST_OVERRIDES={
+  'まつおゆか':{posts:43,ig:'shiro_pan_life',note:'ユーザー名変更（旧アカウント分が未集計）'},
+  'うおずみさきえ':{posts:43,ig:'sakies_kitchen',note:'ユーザー名変更（旧アカウント分が未集計）'},
+  'いいおひろみ':{posts:43,ig:'hiromiin_beauty.life',note:'投稿数シートにユーザー名なし'},
+  'おおしおみか':{posts:43,ig:'mikan_healthy_racipe',note:'投稿数シート・数値管理シートにユーザー名なし'},
+  'きくちれいか':{posts:52,ig:'reika__yoga',note:'数値管理シートの投稿数合計が空欄'},
+  'おかむらたかこ':{posts:47,ig:'takako_iphone',note:'数値管理シートで名前が見つからない'}
+};
+function _applyPostOverrides(){
+  const nk=s=>String(s||'').replace(/[\s　]/g,'');
+  const strip=k=>k.replace(/(さん|様|さま)$/,'');
+  const ks=n=>{const s=String(n||'');return [...new Set([nk(s),nk(s.replace(/[（(].*?[）)]/g,'')),nk((s.match(/[（(](.*?)[）)]/)||[])[1]||''),...s.split('/').map(nk)].filter(Boolean).flatMap(k=>[k,strip(k)]))];};
+  const keyOf=n=>{for(const k of ks(n))if(POST_OVERRIDES[k])return k;return null;};
+  const okD=d=>{if(d==null||d==='')return false;const x=d instanceof Date?d:new Date(d);return !isNaN(x)&&x.getFullYear()>2000;};
+  const cs=typeof csNumRows!=='undefined'?csNumRows:[], ps=typeof postStandaloneRows!=='undefined'?postStandaloneRows:[];
+  // 1) 数値管理シートの行：投稿数とリンクを補う。名前の後ろの「さん」「様」は外して、投稿数シートと突き合わせられるようにする
+  const grad={};
+  cs.forEach(r=>{const k=keyOf(r._name);if(!k)return;const o=POST_OVERRIDES[k];
+    const s=String(r._name||''),t=s.replace(/[\s　]*(さん|様|さま)$/,'');if(t&&t!==s){if(r._nameHonor==null)r._nameHonor=s;r._name=t;}
+    if(r._postCount==null||r._postCount<o.posts){r._postCount=o.posts;r._postOverride=o.note;}
+    if(!r._igUrl&&o.ig)r._igUrl='https://www.instagram.com/'+o.ig+'/';
+    const g=r._gradDate instanceof Date&&!isNaN(r._gradDate)?r._gradDate:null;if(g&&(!grad[k]||g>grad[k]))grad[k]=g;});
+  // 2) 投稿数シートの行：日付つきの投稿が補正値より少ない分を、卒業日（まだ先なら今日）の日付で補う。
+  //    日付で数える集計（○日時点の投稿数・コーチングKPI・投稿数ベースの到達率・週次レポートなど）にも同じ数字を出すため。
+  //    シートの元の日付は _postsSheet に残し、呼ばれるたびに作り直す（卒業日があとから読み込まれても正しくなる）
+  const now=new Date();
+  ps.forEach(p=>{const k=keyOf(p._name);if(!k)return;const o=POST_OVERRIDES[k];
+    if(!p._postsSheet)p._postsSheet=Array.isArray(p._posts)?p._posts.slice():[];
+    const base=p._postsSheet,need=o.posts-base.filter(okD).length;
+    if(!p._igUrl&&o.ig)p._igUrl='https://www.instagram.com/'+o.ig+'/';
+    if(need<=0){p._posts=base.slice();return;}
+    const g=grad[k],day=g&&g<now?g:now,pad=new Date(day.getFullYear(),day.getMonth(),day.getDate(),12,0,0);
+    const out=base.slice();let left=need;
+    for(let i=0;i<out.length&&left>0;i++)if(!okD(out[i])){out[i]=new Date(pad);left--;}
+    while(left-->0)out.push(new Date(pad));
+    p._posts=out;
+    if(p._postCount==null||p._postCount<o.posts)p._postCount=o.posts;
+    p._postOverride=o.note;});
+}
 // csnumシート取込用：列名の空白を除去して全タブで同一キーにする
 const _nspK=s=>String(s||'').replace(/[\s　]/g,'');
 function processCsNumData(rawData, fields){
+  setTimeout(()=>{try{_applyPostOverrides();}catch(e){}},0);
   setTimeout(()=>{try{_wrAutoSnap();}catch(e){}},1500);
   const _num=v=>{if(!v&&v!==0)return null;const n=parseFloat(String(v).trim().replace(/[,，]/g,''));return isNaN(n)?null:n;};
   // 行オブジェクトのキーは取込時に空白除去済み。ここでも同じ正規化で照合する
