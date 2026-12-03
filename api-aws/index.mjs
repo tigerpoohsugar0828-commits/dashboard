@@ -66,7 +66,7 @@ async function fetchJaws() {
 // mgId で担当生徒に絞る（生徒の配列を探して mgId が一致するものだけ残す）
 function filterByMg(d, mgId) {
   if (!mgId || !d) return d;
-  const pickMg = x => String(x && (x.mgId ?? x.mg_id ?? (x.mg && x.mg.id)) ?? '') === String(mgId);
+  const pickMg = x => String((x && (x.mgId ?? x.mg_id ?? (x.mg && x.mg.id))) ?? '') === String(mgId);
   const out = Array.isArray(d) ? d.filter(pickMg) : { ...d };
   if (!Array.isArray(d)) for (const k of Object.keys(out)) {
     if (Array.isArray(out[k]) && out[k].some(x => x && typeof x === 'object' && ('mgId' in x || 'mg_id' in x))) out[k] = out[k].filter(pickMg);
