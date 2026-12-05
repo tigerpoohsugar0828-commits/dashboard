@@ -840,6 +840,9 @@ body{padding-left:184px;}
   <!-- サポMG別 担当講師進捗（卒業月コホート連動） -->
   <div id="supmg-teacher-section" style="display:none;margin-top:16px;"></div>
 
+  <!-- インスタ実数（生徒インスタAPI・管理者だけ・参考表示） -->
+  <div id="ig-api-section" style="display:none;margin-top:16px;"></div>
+
   <!-- 講師別 生徒進捗（フォロワー・投稿ベース／卒業月コホート連動） -->
   <div id="teacher-progress-section" style="display:none;margin-top:16px;"></div>
 
@@ -2408,6 +2411,7 @@ function applyGradCohort(gradYM, silent=false){
   }
   _renderTeacherMankuSection(activeGradCohort);
   _renderSupMgSection(activeGradCohort);
+  if(typeof _renderIgApiSection==='function')_renderIgApiSection(activeGradCohort);
   _renderTeacherProgressSection(activeGradCohort);
   _renderWeeklyMankuSection(activeGradCohort);
   _renderMeiboCohortSection(activeGradCohort);
@@ -7046,6 +7050,101 @@ function _jawsOf(r){if(!jawsData||!r)return null;const nk=s=>String(s||'').repla
   const n=nk(r._name);return jawsByName[n]||jawsByName[nk(String(r._name||'').replace(/[（(].*?[）)]/g,''))]||null;}
 function _jawsMgOf(s){if(!s)return null;const id=s.mgId??(s.mg&&s.mg.id);return id!=null?(jawsMgs[String(id)]||null):null;}
 setTimeout(()=>{if(_apiCfg().url)_loadJaws(false).then(d=>{if(d)console.log('[ジョーズくん] 生徒',Object.keys(jawsById).length,'名／MG',Object.keys(jawsMgs).length,'名（取得 '+jawsFetchedAt+'）');});},4000);
+// ══ 生徒インスタAPI（levela 読み取りAPI）のデータ：AWS Lambdaが毎日（9時・21時）取って保存したものを、管理者だけが読む ══
+//   生徒の氏名・クラスが入るため、書き込み用の合言葉を設定した管理者のブラウザだけが受け取る。参考表示で、KPIの数字には使わない
+let igData=null,igByUser={},igByName={};
+const _igNk=s=>String(s||'').replace(/[\s　]/g,'').replace(/(さん|様|さま)$/,'');
+const _igUk=u=>{u=String(u||'').trim();try{u=decodeURIComponent(u);}catch(e){}return u.replace(/^@/,'').replace(/[/?#].*$/,'').toLowerCase();};
+const _igEsc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function _igIngest(j){
+  if(!j||!Array.isArray(j.rows))return null;
+  igData=j;igByUser={};igByName={};
+  j.rows.forEach(a=>{const u=_igUk(a.username);if(u)igByUser[u]=a;const n=_igNk(a.student_name);if(n)(igByName[n]=igByName[n]||[]).push(a);});
+  window.igData=igData;
+  if(typeof activeGradCohort!=='undefined')_renderIgApiSection(activeGradCohort);
+  return igData;
+}
+async function _loadIg(refresh){
+  const c=_apiCfg();if(!c.url||!c.token)return null;
+  // 合言葉は token ではなく auth で送る。生徒インスタAPI対応前の古いLambdaは token の無い本文を403で断るため、
+  // 古いLambdaに「書き込み」と誤解されて保存データを空で上書きされることがない（新しいLambdaだけが auth を受け付ける）
+  try{const r=await fetch(c.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({auth:c.token,action:'ig',refresh:!!refresh})});
+    if(!r.ok){console.warn('[生徒インスタAPI]',r.status,r.status===403?'（Lambdaがまだ生徒インスタAPIに対応していないか、合言葉が違います）':'',await r.text());return null;}
+    return _igIngest(await r.json());
+  }catch(e){console.warn('[生徒インスタAPI]',e);return null;}
+}
+// 生徒をAPIの行に結び付ける：インスタのユーザー名 → 名前（同じ名前の生徒が1人だけのとき）
+function _igOf(r){
+  if(!igData||!r)return null;
+  const u=_igUk(r._igUser||((String(r._igUrl||'').match(/instagram\.com\/([^/?#]+)/i)||[])[1]));
+  if(u&&igByUser[u])return {a:igByUser[u],by:'user'};
+  const c=igByName[_igNk(r._name)];
+  if(c&&c.length){
+    if(new Set(c.map(a=>a.student_id)).size===1)return {a:c.slice().sort((x,y)=>((y.fetch_status==='ok')-(x.fetch_status==='ok'))||((y.followers_count||0)-(x.followers_count||0)))[0],by:'name'};
+    return {a:null,by:'dup'};
+  }
+  return null;
+}
+function _renderIgApiSection(gradYM){
+  const sec=document.getElementById('ig-api-section');
+  if(!sec)return;
+  if(!igData||typeof csNumRows==='undefined'||!csNumRows.length||!gradYM){sec.style.display='none';return;}
+  const rows=csNumRows.filter(r=>r._gradYm===gradYM);
+  if(!rows.length){sec.style.display='none';return;}
+  const list=rows.map(r=>{const m=_igOf(r);const a=m&&m.a;const ok=!!(a&&a.fetch_status==='ok'&&a.followers_count!=null);
+    const sheetManku=!!(r._f10000All||r._mankuFormAll||r._f10000||r._mankuForm);
+    return {r,a,by:m?m.by:null,ok,fw:ok?a.followers_count:null,sheetManku,cand:ok&&a.followers_count>=10000&&!sheetManku};});
+  const nUser=list.filter(x=>x.a&&x.by==='user').length,nName=list.filter(x=>x.a&&x.by==='name').length;
+  const nMatch=nUser+nName,nOk=list.filter(x=>x.ok).length,nNf=list.filter(x=>x.a&&!x.ok).length,nNo=list.filter(x=>!x.a).length;
+  const n10k=list.filter(x=>x.ok&&x.fw>=10000).length,nCand=list.filter(x=>x.cand).length;
+  // 2週間投稿なし：データ日から数えて14日より前が最新投稿の人（投稿が1件もない人を含む）
+  const _dEnd=igData.date?new Date(igData.date+'T23:59:59+09:00'):new Date();
+  const quiet=x=>x.ok&&(!x.a.latest_media_at||(_dEnd-new Date(x.a.latest_media_at))>14*864e5);
+  const nQuiet=list.filter(quiet).length;
+  const views={all:['全員',x=>!!x.a,nMatch],quiet:['2週間投稿なし',quiet,nQuiet],cand:['万垢候補',x=>x.cand,nCand],nf:['取れなかった',x=>x.a&&!x.ok,nNf],no:['APIに見当たらない',x=>!x.a,nNo]};
+  let v=window._igView;if(!views[v])v='all';
+  const shown=list.filter(views[v][1]).sort((p,q)=>((q.fw??-1)-(p.fw??-1))||String(p.r._name).localeCompare(String(q.r._name),'ja'));
+  const md=iso=>{if(!iso)return '—';const d=new Date(new Date(iso).getTime()+9*3600e3);return isNaN(d)?'—':(d.getUTCMonth()+1)+'/'+d.getUTCDate();};
+  const dd=s=>{const m=String(s||'').match(/^(\d{4})-(\d{2})-(\d{2})/);return m?(+m[2])+'/'+(+m[3]):'—';};
+  const g=n=>n==null?'<span style="color:#9aa0ab;" title="どちらかの日が取れていないため比較できません">—</span>':`<span style="color:${n>0?'#2f7d5b':n<0?'#c0392b':'#6c707b'};">${n>0?'+':''}${n.toLocaleString()}</span>`;
+  const th='padding:7px 8px;font-size:11px;font-weight:700;color:var(--muted);text-align:left;border-bottom:1px solid var(--border);white-space:nowrap;';
+  const td='padding:7px 8px;font-size:12.5px;border-bottom:1px solid #f0f1f4;white-space:nowrap;';
+  const LIM=300;
+  const body=shown.slice(0,LIM).map(x=>{const r=x.r,a=x.a;
+    const ig=a?`<a href="https://www.instagram.com/${encodeURIComponent(a.username)}/" target="_blank" rel="noopener" style="color:#e1306c;font-weight:600;text-decoration:none;">@${_igEsc(a.username)}</a>${x.by==='name'?' <span style="font-size:10.5px;color:#9a6b00;background:#fff6dc;border-radius:4px;padding:1px 5px;" title="名簿のユーザー名とAPIのユーザー名が違うため、名前で結び付けました">名前で一致</span>':''}`:(x.by==='dup'?'<span style="color:#9aa0ab;">同じ名前が複数</span>':'<span style="color:#9aa0ab;">見つからない</span>');
+    const st=!a?'—':x.ok?(x.cand?'<span style="color:#a8792b;font-weight:700;">シートに万垢の記録なし</span>':(x.sheetManku?'<span style="color:#6c707b;">シートも万垢</span>':'')):`<span style="color:#c0392b;">取れなかった${a.consecutive_not_found?'（'+a.consecutive_not_found+'日連続）':''}</span>`;
+    return `<tr><td style="${td}font-weight:600;">${_igEsc(r._name)}</td><td style="${td}color:var(--muted);">${_igEsc(r._class||(a&&a.class_name)||'')}</td><td style="${td}">${ig}</td>
+      <td style="${td}text-align:right;font-weight:700;font-feature-settings:'tnum' 1;">${x.ok?x.fw.toLocaleString():'—'}</td>
+      <td style="${td}text-align:right;color:var(--muted);font-feature-settings:'tnum' 1;">${r._todayFollower!=null&&r._todayFollower!==''?Number(r._todayFollower).toLocaleString():'—'}</td>
+      <td style="${td}text-align:right;font-feature-settings:'tnum' 1;">${x.ok?g(a.growth_7d):'—'}</td><td style="${td}text-align:right;font-feature-settings:'tnum' 1;">${x.ok?g(a.growth_28d):'—'}</td>
+      <td style="${td}text-align:right;">${x.ok?(a.media_count??'—'):'—'}</td><td style="${td}">${x.ok?md(a.latest_media_at):'—'}</td><td style="${td}">${st}</td></tr>`;}).join('');
+  const chip=(l,n,sub)=>`<div style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:8px 14px;min-width:120px;"><div style="font-size:11px;color:var(--muted);font-weight:600;">${l}</div><div style="font-size:20px;font-weight:800;color:#1d1f29;font-feature-settings:'tnum' 1;">${n}</div>${sub?`<div style="font-size:10.5px;color:var(--muted);">${sub}</div>`:''}</div>`;
+  sec.style.display='';
+  sec.innerHTML=`
+    <div style="font-size:15px;font-weight:800;color:var(--text);margin-bottom:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      インスタ実数（生徒インスタAPI）
+      <span style="font-size:12px;font-weight:600;color:var(--muted);">データ日 ${dd(igData.date)}・${rows.length}名</span>
+      <span style="margin-left:auto;background:#fff6dc;color:#8a6100;border:1px solid #f0dca6;border-radius:20px;padding:3px 12px;font-size:12px;">参考表示：KPIの数字には使っていません</span>
+    </div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:12px;">Instagramから毎日自動で取ったフォロワー数です（前日分・毎日9時と21時に更新）。インスタのユーザー名で生徒と結び付け、合わない人だけ名前で結び付けています。名簿にユーザー名がなく、APIにも名前がない人（まだインスタを登録していない人など）は「APIに見当たらない」に入ります。毎日15%ほどは取れない日があり、取れなくても退会・削除とは限りません。管理者の画面にだけ表示されます。</div>
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px 20px 18px;">
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+        ${chip('突き合わせできた',nMatch+' / '+rows.length+'人',nNo?`APIに見当たらない ${nNo}人（インスタ未登録の人を含む）`:`ユーザー名 ${nUser}・名前 ${nName}`)}
+        ${chip('取れた人',nOk+'人',nNf?`取れなかった ${nNf}人`:'')}
+        ${chip('APIで1万人以上',n10k+'人','取れた人のうち')}
+        ${chip('万垢候補',nCand+'人','1万人以上でシートに記録なし')}
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+        ${Object.entries(views).map(([k,[l,,n]])=>`<button onclick="window._igView='${k}';_renderIgApiSection(activeGradCohort)" style="padding:5px 12px;border-radius:16px;border:1px solid ${k===v?'#4a47a3':'var(--border)'};background:${k===v?'#4a47a3':'#fff'};color:${k===v?'#fff':'#1d1f29'};font-size:12px;font-weight:600;cursor:pointer;">${l} ${n}</button>`).join('')}
+        <button onclick="this.disabled=true;this.textContent='取り直し中…';_loadIg(true).then(d=>{if(!d)alert('取り直せませんでした。時間をおいてもう一度試してください。');_renderIgApiSection(activeGradCohort);})" style="margin-left:auto;padding:5px 12px;border-radius:7px;border:1px solid var(--border);background:#fff;color:#1d1f29;font-size:12px;cursor:pointer;">今すぐ取り直す</button>
+      </div>
+      ${shown.length?`<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;">
+        <thead><tr><th style="${th}">名前</th><th style="${th}">クラス</th><th style="${th}">インスタ</th><th style="${th}text-align:right;">フォロワー（API）</th><th style="${th}text-align:right;">シートの値</th><th style="${th}text-align:right;">7日</th><th style="${th}text-align:right;">28日</th><th style="${th}text-align:right;">投稿数</th><th style="${th}">最新投稿</th><th style="${th}">状態</th></tr></thead>
+        <tbody>${body}</tbody></table></div>${shown.length>LIM?`<div style="font-size:11px;color:var(--muted);margin-top:6px;">上位${LIM}人まで表示しています（全${shown.length}人）</div>`:''}`
+      :`<div style="font-size:12.5px;color:var(--muted);padding:10px 0;">該当する生徒はいません。</div>`}
+    </div>`;
+}
+setTimeout(()=>{if(_apiCfg().url)_loadIg(false).then(d=>{if(d)console.log('[生徒インスタAPI]',d.count,'件（データ日 '+d.date+'）');});},4500);
 // 全卒業月の要約と生徒一覧（卒業済みは卒業日まで、在籍中は今日までの数字）
 function _apiAllCohorts(){
   try{_unifyNames();}catch(e){}
@@ -15138,6 +15237,19 @@ function copyGradShareUrl(){
     if(postStandaloneRows.length||_mansokuRows().length){
       setDataType('post');
       showOverview();
+    }
+    // 開いた直後は読み込みが失敗することがある（表示する画面の通信の準備が遅い・Google側の一時的な503など）。
+    // 失敗したシートがあれば、少し待ってから1回だけ全体を読み直す。それでも失敗したときだけ警告を残す
+    if(window.__sheetLoadFailures&&window.__sheetLoadFailures.length){
+      console.warn('[自動読込] 読み込めなかったシートがあるため読み直します:',window.__sheetLoadFailures.join('／'));
+      await new Promise(r=>setTimeout(r,3000));
+      window.__sheetLoadFailures.length=0;
+      const _fb=document.getElementById('sheet-fail-banner');if(_fb)_fb.remove();
+      try{const _k=_getApiKey();if(_k)await _loadTeacherDb(_k);}catch(e){console.warn('[講師一覧] 読み直しエラー:',e);}
+      for(const c of configuredCats.filter(c2=>c2!==cat)) await _loadSheetDataOnly(c);
+      if(activeCat&&cats[activeCat]&&cats[activeCat].url) await switchSheet(activeCat);
+      if(postStandaloneRows.length||_mansokuRows().length){setDataType('post');showOverview();}
+      console.log(window.__sheetLoadFailures.length?'[自動読込] 読み直しても読み込めないシートがあります':'[自動読込] 読み直しで全シートを読み込みました');
     }
   },400);
 })();

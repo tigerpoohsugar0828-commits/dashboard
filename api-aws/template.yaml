@@ -25,6 +25,15 @@ Parameters:
     Type: String
     Default: https://app.levela.co.jp/advances-course-task/api/external/v1/dashboard
     Description: ジョーズくん外部APIのURL
+  IgApiKey:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: 生徒インスタAPI（levela 読み取りAPI・internalスコープ）の鍵。ブラウザやGitHubには出さない
+  IgApiUrl:
+    Type: String
+    Default: https://e53s7f7nwd.execute-api.ap-northeast-1.amazonaws.com
+    Description: 生徒インスタAPIのURL
   AllowedOrigin:
     Type: String
     Default: '*'
@@ -48,6 +57,10 @@ Resources:
             Status: Enabled
             Prefix: history/
             ExpirationInDays: 400
+          - Id: ExpireIgHistory
+            Status: Enabled
+            Prefix: ig/history/
+            ExpirationInDays: 400
 
   ApiFunction:
     Type: AWS::Serverless::Function
@@ -65,6 +78,8 @@ Resources:
           SALES_API_KEY: !Ref SalesApiKey
           JAWS_API_KEY: !Ref JawsApiKey
           JAWS_API_URL: !Ref JawsApiUrl
+          IG_API_KEY: !Ref IgApiKey
+          IG_API_URL: !Ref IgApiUrl
       Events:
         JawsHourly:
           Type: Schedule
@@ -72,6 +87,18 @@ Resources:
             Schedule: rate(1 hour)
             Description: ジョーズくんのデータを1時間ごとに取得してS3に保存
             Input: '{"jaws":"refresh"}'
+        IgMorning:
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 0 * * ? *)
+            Description: 生徒インスタAPIの前日分を取得してS3に保存（日本時間9時）
+            Input: '{"ig":"refresh"}'
+        IgEvening:
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 12 * * ? *)
+            Description: 生徒インスタAPIの前日分を取り直してS3に保存（日本時間21時・朝の時点で揃っていなかった分の上書き）
+            Input: '{"ig":"refresh"}'
       Policies:
         - S3CrudPolicy: { BucketName: !Ref DataBucket }
       FunctionUrlConfig:

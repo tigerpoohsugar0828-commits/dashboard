@@ -7,9 +7,17 @@
 //   WRITE_TOKEN  … 書き込み用の合言葉（ダッシュボードにだけ入れる）
 //   JAWS_API_KEY … ジョーズくん外部APIの鍵（jaws_〜）。このLambdaだけが持つ
 //   JAWS_API_URL … ジョーズくん外部APIのURL（既定 https://app.levela.co.jp/advances-course-task/api/external/v1/dashboard）
+//   IG_API_KEY   … 生徒インスタAPI（levela 読み取りAPI・internalスコープ）の鍵。このLambdaだけが持つ
+//   IG_API_URL   … 生徒インスタAPIのURL（既定 https://e53s7f7nwd.execute-api.ap-northeast-1.amazonaws.com）
 //
 // ジョーズくん：1時間ごと（EventBridge）に取りに行き、S3の jaws/latest.json に保存する。
 //   読み取りは管理者だけ：POST {URL} 本文 {"token":WRITE_TOKEN,"action":"jaws"[,"mgId":"…"]}
+//
+// 生徒インスタAPI：1日2回（EventBridge・日本時間9時と21時）に /students を全件取り、S3の ig/latest.json に保存する。
+//   生徒の氏名・クラスが入るため、読み取りは管理者だけ：POST {URL} 本文 {"auth":WRITE_TOKEN,"action":"ig"[,"refresh":true]}
+//   合言葉を token ではなく auth で受け取るのは、この機能が無い古いLambdaに同じ本文が届いても403で断られ、
+//   「書き込み」と誤解されて latest.json を空で上書きされないようにするため
+//   READ_TOKEN（GET）では読めない。
 //
 // 書き込み：POST {URL}  本文 {"token":WRITE_TOKEN,"data":{...}}  ← ダッシュボードが自動で送る
 // 読み取り：GET  {URL}?token=READ_TOKEN&type=summary|cohort|students|coaching|program|monthly|all[&ym=2026/10][&date=2026-10-16]
@@ -63,6 +71,50 @@ async function fetchJaws() {
   finally { clearTimeout(t); }
 }
 
+const IG_LATEST = 'ig/latest.json';
+const IG_HIST = 'ig/history/';
+const IG_URL = (process.env.IG_API_URL || 'https://e53s7f7nwd.execute-api.ap-northeast-1.amazonaws.com').replace(/\/+$/, '');
+// ダッシュボードで使う項目だけ残す（student_key などは保存しない）
+const IG_KEEP = ['account_id', 'username', 'student_id', 'student_name', 'class_name', 'genre', 'fetch_status', 'consecutive_not_found', 'last_success_at',
+  'followers_count', 'media_count', 'posted_on_date', 'latest_media_at', 'growth_7d', 'growth_28d'];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// 1ページ取る。429と5xx・通信エラーは 1→2→4→8秒 待って最大5回まで（APIの決まりどおり）。400/401/403/404 は再試行しない
+async function igGet(path) {
+  for (let i = 0; ; i++) {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 30000);
+    try {
+      const r = await fetch(IG_URL + path, { headers: { Authorization: 'Bearer ' + process.env.IG_API_KEY, Accept: 'application/json' }, signal: ctl.signal });
+      if (r.ok) return await r.json();
+      if (!(r.status === 429 || r.status >= 500) || i >= 4) {
+        const text = await r.text();
+        throw Object.assign(new Error('生徒インスタAPIのエラー（' + r.status + '）'), { status: r.status, detail: text.slice(0, 300) });
+      }
+    } catch (e) { if (e.status || i >= 4) throw e; }
+    finally { clearTimeout(t); }
+    await sleep(1000 * 2 ** i);
+  }
+}
+
+// 生徒インスタAPIから全生徒を取ってS3に保存（定期実行・手動実行の両方で使う）。途中で失敗したら保存しない
+async function fetchIg() {
+  if (!process.env.IG_API_KEY) return { ok: false, error: 'IG_API_KEY が未設定です' };
+  try {
+    const rows = []; let cursor = null, date = null;
+    for (let page = 0; page < 20; page++) {
+      const j = await igGet('/students?limit=2000' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''));
+      date = date || j.date || null;
+      for (const r of j.data || []) { const o = {}; for (const k of IG_KEEP) o[k] = r[k] ?? null; rows.push(o); }
+      cursor = j.nextCursor; if (!cursor) break;
+    }
+    if (!rows.length) return { ok: false, error: '生徒インスタAPIから1件も返りませんでした' };
+    const saved = { fetchedAt: new Date().toISOString(), date, count: rows.length, rows };
+    await putJson(IG_LATEST, saved);
+    if (date) await putJson(IG_HIST + date + '.json', saved);
+    return { ok: true, fetchedAt: saved.fetchedAt, date, count: rows.length };
+  } catch (e) { return { ok: false, status: e.status || null, error: String(e.message || e), detail: e.detail || null }; }
+}
+
 // mgId で担当生徒に絞る（生徒の配列を探して mgId が一致するものだけ残す）
 function filterByMg(d, mgId) {
   if (!mgId || !d) return d;
@@ -76,6 +128,10 @@ function filterByMg(d, mgId) {
 }
 
 export const handler = async (event) => {
+  // 定期実行（EventBridge）：生徒インスタAPI
+  if (event && event.ig === 'refresh') {
+    const r = await fetchIg(); console.log('[ig]', JSON.stringify(r)); return r;
+  }
   // 定期実行（EventBridge）
   if (event && (event.source === 'aws.events' || event['detail-type'] === 'Scheduled Event' || event.jaws === 'refresh')) {
     const r = await fetchJaws(); console.log('[jaws]', JSON.stringify(r)); return r;
@@ -88,12 +144,19 @@ export const handler = async (event) => {
       const raw = event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString('utf8') : event.body;
       body = JSON.parse(raw);
     } catch (e) { return res(400, { error: 'JSONが読めません' }); }
+    if (body && body.action === 'ig' && body.auth && !body.token) body.token = body.auth;
     if (!body || body.token !== process.env.WRITE_TOKEN) return res(403, { error: '書き込みの合言葉が違います' });
     // ジョーズくんのデータ（管理者だけ）
     if (body.action === 'jaws') {
       let J = await getJson(JAWS_LATEST);
       if (!J || body.refresh) { const r = await fetchJaws(); if (!r.ok && !J) return res(502, r); J = await getJson(JAWS_LATEST); }
       return res(200, { fetchedAt: J.fetchedAt, data: filterByMg(J.data, body.mgId) });
+    }
+    // 生徒インスタAPIのデータ（管理者だけ）
+    if (body.action === 'ig') {
+      let G = await getJson(IG_LATEST);
+      if (!G || body.refresh) { const r = await fetchIg(); if (!r.ok && !G) return res(502, r); G = (await getJson(IG_LATEST)) || G; }
+      return res(200, G);
     }
     const data = body.data || {};
     data.updatedAt = new Date().toISOString();

@@ -59,6 +59,9 @@ sam deploy --guided
 - **Notion**：Make／Zapier などで「毎週金曜にURLを読む → Notionに書き込む」
 - **同僚**：`summary` のURLをブラウザで開くだけ
 
+## 生徒インスタAPI連携
+levela の生徒インスタAPIから毎日フォロワー数などを取り込み、管理者のダッシュボードにだけ表示します。手順は [IG.md](IG.md)。
+
 ## 注意
 - `students` には生徒の名前・フォロワー数などの個人情報が入る。ReadToken は社内の必要な人にだけ渡す
 - 合言葉を変えるときは Lambda の環境変数を書き換える（古い合言葉は即無効）
