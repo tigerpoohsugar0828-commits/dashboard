@@ -712,7 +712,7 @@ body{padding-left:184px;}
     <!-- 卒業月フィルター（先頭に配置） -->
     <div id="grad-cohort-wrap" style="display:flex;align-items:center;gap:8px;flex:1;">
       <label style="font-size:15px;font-weight:700;color:var(--text);">卒業月:</label>
-      <select class="grad-cohort-select" id="grad-cohort-select" onchange="applyGradCohort(this.value)">
+      <select class="grad-cohort-select" id="grad-cohort-select" autocomplete="off" onchange="window._gradUserPicked=true;applyGradCohort(this.value)">
         <option value="">全卒業月</option>
       </select>
       <span id="grad-cohort-phase-tag" style="font-size:13px;font-weight:700;color:var(--primary);background:var(--primary-light);border:1px solid var(--border);padding:5px 14px;border-radius:999px;display:none;"></span>
@@ -2006,48 +2006,170 @@ async function _loadStudentInfo(spreadsheetUrl,key){
     const raw=json.values.slice(1).map(row=>{const o={};f.forEach((h,i)=>{o[h]=row[i]??'';});return o;});
     processStudentInfoData(raw,f);
     _loadAppProg(_url,key);
+    _loadLstepCsv(_url,key);
     try{const el=document.getElementById('student-info-status');if(el)el.textContent='読込済み：'+Object.keys(studentInfoMap).length+'名（'+_tab+'）';}catch(e){}
   }catch(e){console.warn('[生徒情報] 読込エラー:',e.message);}
 }
 
-// ══ アプリ版プログラム（2026年11月入会〜）：「アプリ情報」タブを新投稿プログラムと同じ形にして合算 ══
+// ══ アプリ版プログラム（2026年11月入会〜）：「アプリ情報」タブの生徒は投稿プログラム②の生徒として扱う ══
+// アプリの「N-M ○○」列を投稿プログラム②の「STEPN-M完了日」にそろえる。②にあってアプリに無いSTEP（3-3・7-3など）は、
+// それより後のSTEPが終わっていれば、その直前に終えたSTEPの日付で埋める（ステップ別の到達率が途中で欠けないように）。
 let appProgRows=[];
 const APP_PROG_TAB='アプリ情報';
 function processAppProgData(raw,fields){
-  const today=new Date();
+  const today=new Date();today.setHours(0,0,0,0);
   const fc=k=>fields.find(f=>f===k||f.includes(k))||'';
-  const cName=fc('名前'),cClass=fc('クラス'),cCourse=fc('コース'),cId=fc('管理ID');
-  const cBoss2=fields.find(f=>/島2\s*ボス/.test(f))||'';
-  const sub={};fields.forEach(f=>{if(/初回タップ/.test(f))return;const m=String(f).match(/^(\d{1,2})-(\d{1,2})\s/);if(m){const n=+m[1];(sub[n]=sub[n]||[]).push(f);}});
-  const defs=(typeof NPP_STEP_DEFS!=='undefined'?NPP_STEP_DEFS:[]).map(d=>({...d,colActual:d.colKey}));
-  appProgRows=raw.map(r=>{
+  const cName=fc('名前'),cClass=fc('クラス'),cCourse=fc('コース'),cId=fc('管理ID'),cUse=fc('利用開始日');
+  // 同じSTEPの列がタブによって少し違う名前のこともある（10-3 競合30個→15個など）ので、STEPごとに列名を全部持っておき、行ごとに空でない方を使う
+  const cols={};const _appSteps=[];fields.forEach(f=>{if(/初回タップ/.test(f))return;const m=String(f).match(/^(\d{1,2})-(\d{1,2})\s+(.*)$/);if(m){const k='STEP'+(+m[1])+'-'+(+m[2])+'完了日';if(!cols[k]){cols[k]=[];_appSteps.push({label:'STEP'+(+m[1])+'-'+(+m[2]),colKey:k,name:m[3].replace(/[（(][^（()）]*[）)]\s*$/,'').trim(),_o:[+m[1],+m[2]]});}cols[k].push(f);}});
+  _appSteps.sort((a,b)=>a._o[0]-b._o[0]||a._o[1]-b._o[1]);
+  const col={};Object.keys(cols).forEach(k=>col[k]=cols[k][0]);
+  const cv=(r,k)=>{const L=cols[k];if(!L)return '';for(const x of L){const v=r[x];if(v!=null&&String(v).trim()!=='')return v;}return '';};
+  window.APP_STEP_DEFS=_appSteps; // アプリのSTEP（STEP番号順。15-3〜15-5・2-3〜2-5のように②に無いSTEPも含む）
+  const defs=POST2026_STEP_DEFS;const kpiKey=POST2026_KPI_STEP_KEY;
+  _appRowsAll=raw.map(r=>{
     const name=String(r[cName]||'').trim();if(!name)return null;
-    const sd={};
-    for(let n=1;n<=18;n++){const cols=sub[n]||[];if(!cols.length)continue;const ds=cols.map(c=>pd(r[c]));if(ds.every(Boolean))sd['STEP'+n+'完了日']=new Date(Math.max(...ds));}
-    const s11=(sub[1]||[]).find(c=>/^1-1\s/.test(c));const start=s11?pd(r[s11]):null;
-    const done=cBoss2?pd(r[cBoss2]):null;if(done)sd['STEP18完了日']=done;
-    const td=(start&&done)?db(start,done):null;const el=start?db(start,today):null;
-    let fs='no_start';if(start){if(!done)fs=el<NPP_KPI_DAYS?'inprog':'expired';else fs=td<=NPP_KPI_DAYS?'ok':'over';}
+    const sd={};defs.forEach(d=>{sd[d.colKey]=col[d.colKey]?pd(cv(r,d.colKey)):null;});
+    _appSteps.forEach(d=>{if(!(d.colKey in sd))sd[d.colKey]=pd(cv(r,d.colKey));}); // ②に無いアプリだけのSTEP
+    // アプリに無いSTEPの穴埋め（後ろのSTEPが終わっている場合だけ）
+    let lastD=null;defs.forEach((d,i)=>{if(col[d.colKey]){if(sd[d.colKey])lastD=sd[d.colKey];return;}
+      const later=defs.slice(i+1).some(x=>col[x.colKey]&&sd[x.colKey]);if(later&&lastD)sd[d.colKey]=lastD;});
+    // 12/21〜 アプリの人のスタート（開始月・60日の起点）は STEP1-1（クラスチャットで自己紹介）を完了した日。1-1が未完了の人は開始前として扱う
+    const s11=sd['STEP1-1完了日'];const useD=cUse?pd(r[cUse]):null;const start=s11||null;
+    const step18d=sd[kpiKey]||null;
+    const td=(start&&step18d)?db(start,step18d):null;const el=start?db(start,today):null;
+    let fs='no_start';if(start){if(!step18d)fs=(el!=null&&el<=POST2026_KPI_DAYS)?'inprog':'expired';else fs=(td!=null&&td<=POST2026_KPI_DAYS)?'ok':'over';}
     let li=-1;defs.forEach((d,i)=>{if(sd[d.colKey])li=i;});const ci=li+1;
     let cd=null;if(start&&['inprog','expired'].includes(fs)&&ci<defs.length){if(li>=0){const l=sd[defs[li].colKey];cd=l?db(l,today)-(defs[ci].cumDays-defs[li].cumDays):null;}else cd=el-defs[ci].cumDays;}
-    const stag=!!(cd!==null&&['inprog','expired'].includes(fs)&&cd>=7),tsuz=!!(cd!==null&&!stag&&['inprog','expired'].includes(fs)&&cd>=3);
-    const status=fs==='ok'?'期限内完了':fs==='over'?'期限外完了':(stag||fs==='expired')?'停滞':tsuz?'つまずき':fs==='inprog'?'進行中':null;
-    return {_raw:r,_id:String(r[cId]||''),_start:start,_step18:done,_step18raw:done,_step1d:start,_step1Ym:ym(start),_pgStart:start,_s1raw:start,_sd:sd,_li:li,_ci:ci,_td:td,_el:el,_cd:cd,
-      _appointer:'',_isAd:null,_fs:fs,_stag:stag,_tsuz:tsuz,_status:status,_ym:ym(start),_enrollYm:ym(pd(r[fc('利用開始日')])||start),_name:name,_isOutlier:false,
-      _course:_normCourse(String(r[cCourse]||'')),_className:String(r[cClass]||''),_mg:'',_availSteps:defs,_isApp:true,_prog:'新投稿プログラム（アプリ）'};
+    let stag=false,tsuz=false;if(start&&['inprog','expired'].includes(fs)&&cd!=null){stag=cd>=7;tsuz=!stag&&cd>=3;}
+    return {_name:name,_id:String(r[cId]||''),_course:_normCourse(String(r[cCourse]||'')),_mg:'',_className:String(r[cClass]||'').trim(),
+      _appointer:'',_isAd:null,_enrollDate:useD||start,_useDate:useD,_start:start,_ym:ym(start),_sd:sd,_li:li,_ci:ci,_cd:cd,_stag:stag,_tsuz:tsuz,
+      _step18d:step18d,_in30:td!=null&&td<=30,_in50:td!=null&&td<=50,_fs:fs,_isOutlier:false,_availSteps:defs,_isApp:true,_prog:'投稿プログラム②（アプリ）'};
   }).filter(Boolean);
-  _mergeAppIntoNpp();
+  _applyAppExclusions();
 }
-function _mergeAppIntoNpp(){
-  if(typeof nppAllRows==='undefined'||!appProgRows.length)return;
-  const keep=nppAllRows.filter(r=>!r._isApp);const seen=new Set(keep.map(r=>String(r._name||'').replace(/[\s　]/g,'')));
-  nppAllRows=keep.concat(appProgRows.filter(r=>!seen.has(String(r._name||'').replace(/[\s　]/g,''))));
+let _appRowsAll=[];
+// アプリの人から外す人：クラス名が「クーリングオフ」の人と、
+// Lステップ（CSV貼り付け用（全データ））で管理IDが一致し、対応マークかタグがクーリングオフの人（分母から外す）
+function _applyAppExclusions(){
+  const co=window.LSTEP_CO_IDS||new Set();
+  appProgRows=_appRowsAll.filter(r=>!/クーリングオフ/.test(r._className)&&!co.has(String(r._id||'').trim()));
+  _mergeAppIntoPP2();
 }
+// ══ Lステップの全データ（「CSV貼り付け用（全データ）」タブ）：対応マーク・クーリングオフ・つまずきアンケート ══
+// 1行目＝列ID（タグ_123 など）、2行目＝項目名。必要な列だけを読む。
+let LSTEP_ROWS=[];
+async function _loadLstepCsv(spreadsheetUrl,key){
+  try{if(!spreadsheetUrl||!key)return;const id=_extractId(spreadsheetUrl);const T="'CSV貼り付け用（全データ）'!";
+    const hj=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+id+'/values/'+encodeURIComponent(T+'1:2')+'?key='+key).then(r=>r.ok?r.json():null);
+    if(!hj||!hj.values||hj.values.length<2)return;const H=hj.values[1].map(x=>String(x||'').trim());
+    const find=nm=>H.indexOf(nm);
+    const ix={id:find('管理ID'),name:find('表示名'),mark:find('対応マーク'),coTag:find('クーリングオフ'),pg:find('プログラム開始日'),pp:find('投稿プログラム開始日')};
+    const surv=H.map((x,i)=>/^STEP\d+\s*[：:]/.test(x)?i:-1).filter(i=>i>=0);
+    const need=[...new Set([...Object.values(ix).filter(i=>i>=0),...surv])];
+    const L=i=>{let t='';i++;while(i>0){const m=(i-1)%26;t=String.fromCharCode(65+m)+t;i=Math.floor((i-1)/26);}return t;};
+    const url='https://sheets.googleapis.com/v4/spreadsheets/'+id+'/values:batchGet?key='+key+'&majorDimension=COLUMNS&'+need.map(i=>'ranges='+encodeURIComponent(T+L(i)+'3:'+L(i))).join('&');
+    const j=await fetch(url).then(r=>r.ok?r.json():null);if(!j||!j.valueRanges)return;
+    const C={};j.valueRanges.forEach((vr,k)=>{C[need[k]]=(vr.values&&vr.values[0])||[];});
+    const N=Math.max(0,...Object.values(C).map(c=>c.length));const g=(i,r)=>i>=0&&C[i]?String(C[i][r]??'').trim():'';
+    const rows=[];const co=new Set();
+    for(let r=0;r<N;r++){
+      const mid=g(ix.id,r),mark=g(ix.mark,r);const isCo=/クーリングオフ/.test(mark)||g(ix.coTag,r)==='1';
+      if(mid&&isCo)co.add(mid);
+      const sv=surv.filter(i=>g(i,r)==='1').map(i=>{const m=H[i].match(/^STEP(\d+)\s*[：:]\s*(.*)$/);return {step:+m[1],reason:m[2].trim(),label:H[i]};});
+      const st=g(ix.pg,r)||g(ix.pp,r);const d=st?pd(st):null;
+      rows.push({id:mid,mark,co:isCo,chuto:/中途解約/.test(mark),ym:d?ym(d):'',survey:sv});
+    }
+    LSTEP_ROWS=rows;window.LSTEP_CO_IDS=co;
+    if(_appRowsAll.length)_applyAppExclusions();
+    try{if(typeof activeGradCohort!=='undefined'&&activeGradCohort&&typeof _renderKPIPhaseBanner==='function')_renderKPIPhaseBanner(activeGradCohort);}catch(e){}
+  }catch(e){console.warn('[Lステップ全データ] 読込エラー:',e.message);}
+}
+// つまずきアンケート（LステップのSTEP別タグ）を開始月ごとに数える表。開始月はプログラム開始日、無ければアプリの利用開始日（管理IDで照合）
+function _surveyHTML(nm){try{
+  if(!LSTEP_ROWS.length)return '';
+  const appYm={};(_appRowsAll||[]).forEach(a=>{if(a._id)appYm[String(a._id).trim()]=a._ym;});
+  const appIds=new Set((appProgRows||[]).map(a=>String(a._id||'').trim()));
+  const R=LSTEP_ROWS.filter(r=>r.survey.length&&!r.co&&!r.chuto).map(r=>({...r,ym2:r.ym||appYm[r.id]||'',app:appIds.has(r.id)}));
+  const months=[...new Set(R.map(r=>r.ym2).filter(m=>m&&m<=nm))].sort().slice(-4);if(!months.includes(nm))return '';
+  const cols=[];months.forEach(m=>{const L=R.filter(r=>r.ym2===m);if(m===nm&&L.some(r=>r.app)){cols.push({lb:+m.split('/')[1]+'月 ②',rows:L.filter(r=>!r.app),cur:true});cols.push({lb:+m.split('/')[1]+'月 アプリ',rows:L.filter(r=>r.app),cur:true});}else cols.push({lb:+m.split('/')[1]+'月',rows:L,cur:m===nm});});
+  const keys={};R.filter(r=>months.includes(r.ym2)).forEach(r=>r.survey.forEach(s=>{keys[s.label]=s;}));
+  const K=Object.values(keys).sort((a,b)=>a.step-b.step||a.reason.localeCompare(b.reason,'ja'));
+  const th='padding:8px 8px;text-align:right;font-size:11px;font-weight:700;color:#6c707b;border-bottom:2px solid #e7e8ec;white-space:nowrap;';
+  const td='padding:6px 8px;text-align:right;font-size:12px;border-bottom:1px solid #f1f5f9;white-space:nowrap;';
+  const cell=(c,k)=>{const n=c.rows.filter(r=>r.survey.some(s=>s.label===k.label)).length;const p=c.rows.length?n/c.rows.length*100:0;return `<td style="${td}${c.cur?'background:#fdf6e3;':''}">${n?`<strong>${n}</strong><span style="color:#94a3b8;font-size:10px;margin-left:3px;">${p.toFixed(0)}%</span>`:'<span style="color:#cbd0d8;">—</span>'}</td>`;};
+  let lastStep=null;const body=K.map(k=>{const sep=k.step!==lastStep;lastStep=k.step;return `<tr${sep?' style="border-top:2px solid #e7e8ec;"':''}><td style="${td}text-align:left;white-space:normal;">${sep?`<strong>STEP${k.step}</strong> `:'<span style="visibility:hidden;">STEP'+k.step+'</span> '}${String(k.reason).replace(/&/g,'&amp;').replace(/</g,'&lt;')}</td>${cols.map(c=>cell(c,k)).join('')}</tr>`;}).join('');
+  return `<div style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px 20px;margin-top:14px;">
+    <div style="font-size:15px;font-weight:700;color:#1d1f29;margin-bottom:3px;">つまずきアンケート（開始月別）</div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:14px;">Lステップの「STEP○：理由」タグが付いている人の数（％はその開始月の回答者に占める割合。1人が複数答えていることがある）。開始月はプログラム開始日、無い人はアプリの利用開始日。クーリングオフ・中途解約の人は入れていない。タグは付いたまま残るので、すでに先に進んだ人の回答も入っている。</div>
+    <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;">
+      <thead><tr><th style="${th}text-align:left;">STEP・理由</th>${cols.map(c=>`<th style="${th}${c.cur?'background:#fdf6e3;':''}">${c.lb}<br><span style="font-weight:600;">回答${c.rows.length}名</span></th>`).join('')}</tr></thead>
+      <tbody>${body}</tbody></table></div></div>`;
+}catch(e){console.warn('[つまずきアンケート]',e);return '';}}
+// アプリの開始月を、過去の開始月の「同じ時点」（開始月の1日から同じ日数がたった日）と比べる表
+function _appCmpHTML(nm){try{
+  const [y,m]=String(nm||'').split('/').map(Number);if(!y||!m)return '';
+  const DAY=864e5,today=new Date();today.setHours(0,0,0,0);const D=Math.round((today-new Date(y,m-1,1))/DAY);
+  const K=[['STEP4-1完了日','4-1','発信ジャンル診断'],['STEP10-3完了日','10-3','競合30個リスト'],['STEP13-1完了日','13-1','アカウント作成'],['STEP14-1完了日','14-1','台本・素材模写'],['STEP18-2完了日','18-2','初投稿の報告（KPI）']];
+  const P=(post2026AllRows||[]).filter(r=>!r._isOutlier&&r._start&&r._ym);
+  const past=[...new Set(P.filter(r=>!r._isApp&&r._ym<nm).map(r=>r._ym))].sort().filter(mm=>P.filter(r=>!r._isApp&&r._ym===mm).length>=20).slice(-4);
+  const G=past.map(mm=>({lb:+mm.split('/')[1]+'月開始',sub:'投稿プログラム②',ym:mm,rows:P.filter(r=>!r._isApp&&r._ym===mm)}));
+  const curS=P.filter(r=>!r._isApp&&r._ym===nm),curA=P.filter(r=>r._isApp&&r._ym===nm);
+  if(curS.length)G.push({lb:m+'月開始',sub:'投稿プログラム②',ym:nm,rows:curS});
+  if(!curA.length)return '';
+  G.push({lb:m+'月開始',sub:'投稿プログラム（アプリ）',ym:nm,rows:curA,app:true});
+  const R=G.map(g=>{const [gy,gm]=g.ym.split('/').map(Number);const snap=new Date(gy,gm-1,1+D,23,59,59);
+    const L=g.rows.filter(r=>r._start<=snap);const n=L.length;
+    return {...g,snap,n,v:K.map(([k])=>{const c=L.filter(r=>r._sd&&r._sd[k]&&r._sd[k]<=snap).length;return {c,p:n?c/n*100:0};})};});
+  const pastR=R.filter(r=>r.ym<nm);
+  const avg=K.map((_,i)=>{const N=pastR.reduce((s,r)=>s+r.n,0),C=pastR.reduce((s,r)=>s+r.v[i].c,0);return N?C/N*100:null;});
+  const th='padding:9px 10px;text-align:right;font-size:11px;font-weight:700;color:#6c707b;border-bottom:2px solid #e7e8ec;white-space:nowrap;';
+  const td='padding:9px 10px;text-align:right;font-size:13px;border-bottom:1px solid #f1f5f9;white-space:nowrap;';
+  const md=d=>(d.getMonth()+1)+'/'+d.getDate();
+  const row=r=>`<tr style="${r.app?'background:#fdf6e3;font-weight:700;':''}"><td style="${td}text-align:left;"><strong>${r.lb}</strong><span style="color:#6c707b;font-size:11px;margin-left:6px;">${r.sub}</span></td><td style="${td}">${md(r.snap)}時点</td><td style="${td}">${r.n}名</td>${r.v.map(x=>`<td style="${td}">${x.p.toFixed(1)}%<span style="color:#94a3b8;font-size:11px;margin-left:3px;">(${x.c})</span></td>`).join('')}</tr>`;
+  const avgRow=pastR.length?`<tr style="background:#f6f7f9;"><td style="${td}text-align:left;"><strong>過去${pastR.length}か月の平均</strong></td><td style="${td}">—</td><td style="${td}">${pastR.reduce((s,r)=>s+r.n,0)}名</td>${avg.map(a=>`<td style="${td}font-weight:700;">${a==null?'—':a.toFixed(1)+'%'}</td>`).join('')}</tr>`:'';
+  const A=R.find(r=>r.app);const diff=pastR.length?K.map((_,i)=>A.v[i].p-avg[i]):null;
+  const diffRow=diff?`<tr><td style="${td}text-align:left;"><strong>アプリと過去平均の差</strong></td><td style="${td}"></td><td style="${td}"></td>${diff.map(d=>`<td style="${td}font-weight:800;color:${d>=0?'#3f8f6b':'#bb4b4b'};">${d>=0?'+':''}${d.toFixed(1)}pt</td>`).join('')}</tr>`:'';
+  return `<div style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px 20px;margin-top:14px;">
+    <div style="font-size:15px;font-weight:700;color:#1d1f29;margin-bottom:3px;">他の開始月の「同じ時点」との比較</div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:14px;">開始月の1日から${D}日たった時点で、各STEPまで終えていた人の割合（かっこ内は人数）。過去の月は投稿プログラム②。クーリングオフの人は入れていない。</div>
+    <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;min-width:720px;">
+      <thead><tr><th style="${th}text-align:left;">開始月</th><th style="${th}">時点</th><th style="${th}">人数</th>${K.map(k=>`<th style="${th}">${k[1]}<br><span style="font-weight:600;">${k[2]}</span></th>`).join('')}</tr></thead>
+      <tbody>${R.map(row).join('')}${avgRow}${diffRow}</tbody></table></div></div>`;
+}catch(e){console.warn('[アプリ比較]',e);return '';}}
+// アプリの生徒を投稿プログラム②に合算する。
+// シートの②に同じ名前・同じ開始月の行があればシート側を使う。シートの行に開始日が無い（名前だけの）場合はアプリ側の記録を使う。
+function _mergeAppIntoPP2(){
+  if(typeof post2026AllRows==='undefined')return;
+  const nk=s=>String(s||'').replace(/[\s　]/g,'');
+  const appN=new Set(appProgRows.map(r=>nk(r._name)));
+  const keep=post2026AllRows.filter(r=>!r._isApp&&!(!r._start&&appN.has(nk(r._name))));
+  const seen=new Set(keep.filter(r=>r._ym).map(r=>nk(r._name)+'|'+r._ym));
+  post2026AllRows=keep.concat(appProgRows.filter(r=>!seen.has(nk(r._name)+'|'+r._ym)));
+  if(typeof nppAllRows!=='undefined')nppAllRows=nppAllRows.filter(r=>!r._isApp);
+  _markNppDupWithPP2();
+}
+// 12/21〜 アプリ情報は開始月ごとのタブに分かれた（「アプリ情報（11月）」「アプリ情報（12月～）」…）。
+// 「アプリ情報」で始まるタブを全部読んで合算する。12月～のタブは学習の番号が通し番号（1〜49）なので、
+// 11月までの「N-M」の番号に置き換えてからそろえる（7〜9は12月～で増えた学習なので、②に無いアプリだけのSTEP2-3〜2-5にする）。
+const APP_SEQ_TO_STEP=['1-1','1-2','1-3','1-4','2-1','2-2','2-3','2-4','2-5','3-1','3-2','4-1','4-2','5-1','5-2','6-1','6-2','7-1','7-2','8-1','8-2','9-1','10-1','10-2','10-3','10-4','11-1','11-2','12-1','12-2','13-1','13-2','13-3','13-4','14-1','14-2','15-1','15-2','15-3','15-4','15-5','16-1','16-2','16-3','17-1','17-2','18-1','18-2','19-1'];
+function _appHeaderToStep(h){const m=String(h||'').match(/^(\d{1,2})\s+(.*)$/);if(!m)return h;const s=APP_SEQ_TO_STEP[+m[1]-1];return s?s+' '+m[2]:h;}
 async function _loadAppProg(spreadsheetUrl,key){
   try{if(!spreadsheetUrl||!key)return;const id=_extractId(spreadsheetUrl);
-    const res=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+id+'/values/'+encodeURIComponent(APP_PROG_TAB)+'?key='+key);if(!res.ok)return;
-    const j=await res.json();if(!j.values||j.values.length<2)return;const f=j.values[0];
-    const raw=j.values.slice(1).map(row=>{const o={};f.forEach((hh,i)=>{if(hh)o[hh]=row[i]??'';});return o;});
+    let tabs=[];
+    try{const mj=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+id+'?fields=sheets.properties.title&key='+key).then(r=>r.ok?r.json():null);
+      tabs=((mj&&mj.sheets)||[]).map(s=>s.properties.title).filter(t=>t.startsWith(APP_PROG_TAB));}catch(e){}
+    if(!tabs.length)tabs=[APP_PROG_TAB];
+    const f=[];const byId=new Map();const noId=[];
+    for(const t of tabs){
+      const res=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+id+'/values/'+encodeURIComponent(t)+'?key='+key);if(!res.ok)continue;
+      const j=await res.json();if(!j.values||j.values.length<2)continue;
+      const hs=j.values[0].map(_appHeaderToStep);hs.forEach(hh=>{if(hh&&!f.includes(hh))f.push(hh);});
+      const cId=hs.findIndex(hh=>hh==='管理ID'||String(hh).includes('管理ID'));
+      j.values.slice(1).forEach(row=>{const o={};hs.forEach((hh,i)=>{if(hh)o[hh]=row[i]??'';});
+        const mid=cId>=0?String(row[cId]||'').trim():'';if(mid)byId.set(mid,o);else noId.push(o);}); // 同じ管理IDが複数のタブにいたら後ろのタブ（新しい月）を使う
+    }
+    const raw=[...byId.values(),...noId];if(!raw.length)return;
     processAppProgData(raw,f);
     try{if(typeof activeGradCohort!=='undefined'&&activeGradCohort&&typeof _renderKPIPhaseBanner==='function')_renderKPIPhaseBanner(activeGradCohort);}catch(e){}
   }catch(e){console.warn('[アプリ情報] 読込エラー:',e.message);}
@@ -2348,6 +2470,8 @@ function updateGradCohortDropdown(){
     ? post2026AllRows.map(r=>_ym(r._gradMonth)).filter(Boolean) : [];
   const _live=[...new Set([...fromData,..._fromCs,..._fromNpp,..._fromP26])];
   const merged=(_live.length?[...new Set(_live)]:[...KDI_GRAD_MONTHS_FIXED]).sort();
+  // 今日の日付に合う卒業月は、データ読込前でも必ず候補に入れる（読込中に古い月が選ばれないように）
+  {const _t=new Date();const _cg=[0,-1,1].map(k=>{const d=new Date(_t.getFullYear(),_t.getMonth()+k,1);return d.getFullYear()+'/'+String(d.getMonth()+1).padStart(2,'0');}).find(m=>_monthsToGrad(m)===0);if(_cg&&!merged.includes(_cg)){merged.push(_cg);merged.sort();}}
   // HRがまだ開始していない（卒業6ヶ月前より前＝elapsed<0）未来コホートは、月が来るまで非表示
   const _today=new Date();_today.setHours(0,0,0,0);
   const all=merged.filter(m=>{
@@ -2363,7 +2487,9 @@ function updateGradCohortDropdown(){
     all.map(m=>`<option value="${m}">${_fmtGradMonth(m)}</option>`).join('');
 
   // 今日の日付から自動判定：現在進行中（day1〜day180内）のコホートを選択
-  if(!cur){
+  // 自分で卒業月を選ぶまでは、候補が増えるたびに今日の日付に合う卒業月を選び直す
+  // （データ読込前の仮の候補で選ばれた月が、そのまま残らないように）
+  if(!cur||!window._gradUserPicked){
     const autoMonth=_autoDetectGradCohort(all);
     if(autoMonth){sel.value=autoMonth;}
   } else if(all.includes(cur)){
@@ -3947,7 +4073,40 @@ function _renderKPIPhaseBanner(gradYM){
         }
         // ── 投稿プログラム②（新投稿プログラムの後継・2026年6月〜入会者。プログラム開始日基準）──
         if(post2026AllRows.length){
-          const p26Base=post2026AllRows.filter(r=>!r._isOutlier&&r._ym===_nm);
+          const p26All=post2026AllRows.filter(r=>!r._isOutlier&&r._ym===_nm);
+          // データ元が「アプリ情報」の人は「投稿プログラム（アプリ）」として別に表示する
+          const _p26Sec=(p26Base,_pTitle,_pStart)=>{
+            const _p26InX=r=>r._start&&r._step18d&&(()=>{const dd=db(r._start,r._step18d);return dd!=null&&dd>=0&&dd<=_kpiDays;})();
+            const _p26Ok=p26Base.filter(r=>r._step18d);
+            const p26Courses=[...new Set(p26Base.map(r=>(r._course||'').trim()).filter(Boolean))].sort();
+            const _p26Row=(label,rows,isTotal)=>{
+              const d=rows.length, done=rows.filter(r=>r._step18d).length, in30=rows.filter(_p26InX).length;
+              const dr=d?(done/d*100).toFixed(1):'0.0', ir=d?(in30/d*100).toFixed(1):'0.0';
+              return `<tr style="${isTotal?'background:#f6f7f9;font-weight:700;':''}border-bottom:1px solid #f1f5f9;">
+                <td style="padding:10px 12px;font-size:13px;color:#1d1f29;${isTotal?'font-weight:700;':'font-weight:600;'}">${label}</td>
+                <td style="padding:10px 12px;text-align:right;font-size:13px;">${d}</td>
+                <td style="padding:10px 12px;text-align:right;font-size:13px;">${done}</td>
+                <td style="padding:10px 12px;text-align:right;font-size:13px;font-weight:700;color:#3f6aa8;">${dr}%</td>
+                <td style="padding:10px 12px;text-align:right;font-size:13px;">${in30}</td>
+                <td style="padding:10px 12px;text-align:right;font-size:13px;font-weight:700;color:#3f8f6b;">${ir}%</td>
+              </tr>`;
+            };
+            const thS2='padding:9px 12px;text-align:right;font-size:11px;font-weight:700;color:#6c707b;border-bottom:2px solid #e7e8ec;white-space:nowrap;';
+            const _in=p26Base.filter(_p26InX).length;
+            return `<div style="font-size:15px;font-weight:800;color:var(--text);margin:16px 0 14px;display:flex;align-items:center;gap:8px;">${_pTitle}<span style="font-size:12px;font-weight:600;color:var(--muted);">${_pStart}: ${_nm}</span></div>
+              <div style="margin-bottom:14px;">${_progRateCard(`${_kpiDays}日以内STEP18-2完了率`,+(_in/p26Base.length*100).toFixed(1),phase.kdiNppTarget,_in,p26Base.length,'#3f6aa8','')}</div>
+              <div style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px 20px;">
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:3px;">${_icoBar}<span style="font-size:15px;font-weight:700;color:#1d1f29;">${_pTitle} ${_nmJP}分 コース別実績</span></div>
+                <div style="font-size:11px;color:var(--muted);margin-bottom:16px;">分母: ${_pStart}が${_nmJP}の人 ／ 完了: STEP18-2完了 ／ ${_kpiDays}日以内: ${_pStart}起点</div>
+                <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;min-width:560px;">
+                  <thead><tr><th style="${thS2}text-align:left;">コース</th><th style="${thS2}">分母</th><th style="${thS2}">完了人数</th><th style="${thS2}">完了率</th><th style="${thS2}">${_kpiDays}日以内達成</th><th style="${thS2}">${_kpiDays}日以内達成率</th></tr></thead>
+                  <tbody>${_p26Row('全体',p26Base,true)}${p26Courses.map(c=>_p26Row(c,p26Base.filter(r=>(r._course||'').trim()===c),false)).join('')}</tbody>
+                </table></div>
+              </div>`;
+          };
+          const _p26Sheet=p26All.filter(r=>!r._isApp),_p26App=p26All.filter(r=>r._isApp);
+          const _p26SecHTML=(_p26Sheet.length?_p26Sec(_p26Sheet,'投稿プログラム②','プログラム開始日'):'')+(_p26App.length?_p26Sec(_p26App,'投稿プログラム（アプリ）','利用開始日')+_appCmpHTML(_nm):'')+_surveyHTML(_nm);
+          const p26Base=p26All;
           if(p26Base.length){
             const _p26InX=r=>r._start&&r._step18d&&(()=>{const dd=db(r._start,r._step18d);return dd!=null&&dd>=0&&dd<=_kpiDays;})();
             const p26In30=p26Base.filter(_p26InX).length;
@@ -3981,44 +4140,39 @@ function _renderKPIPhaseBanner(gradYM){
             const p26AvgCard=_progCard({label:'達成者の平均所要日数',color:'#3f8f6b',
               valueHTML:p26AvgDur!=null?`${p26AvgDur}<span style="font-size:22px;">日</span>`:'<span style="font-size:26px;color:#cbd0d8;">—</span>',
               sub:p26AvgDur!=null?`STEP1→STEP18-2完了（${_p26Dur.length}人平均）`:'達成者なし',fillPct:0,footerLeft:'',footerRight:''});
-            post2026Section=`<div style="font-size:15px;font-weight:800;color:var(--text);margin:16px 0 14px;display:flex;align-items:center;gap:8px;">投稿プログラム②<span style="font-size:12px;font-weight:600;color:var(--muted);">プログラム開始日: ${_nm}</span></div>
-              <div style="margin-bottom:14px;">${_progRateCard('STEP18-2完了率',+(_p26Ok.length/p26Base.length*100).toFixed(1),phase.kdiNppTarget,_p26Ok.length,p26Base.length,'#3f6aa8','')}</div>
-              <div style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px 20px;">
-                <div style="display:flex;align-items:center;gap:8px;margin-bottom:3px;">${_icoBar}<span style="font-size:15px;font-weight:700;color:#1d1f29;">投稿プログラム② ${_nmJP}分 コース別実績</span></div>
-                <div style="font-size:11px;color:var(--muted);margin-bottom:16px;">分母: プログラム開始日が${_nmJP}の人 ／ 完了: STEP18-2完了 ／ ${_kpiDays}日以内: プログラム開始日起点</div>
-                ${p26Table}
-              </div>`;
-            post2026Charts=`<div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px;align-items:start;">
+            post2026Section=_p26SecHTML;
+            const _chartsHTML=(pre,title)=>`<div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px;align-items:start;">
                 <div style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px 20px;">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:2px;">
-                    <div style="font-size:14px;font-weight:700;color:#1d1f29;">投稿プログラム② ステップ別完了率</div>
-                    <select id="p26-dropout-course-filter" onchange="_applyP26DropoutCourse()" style="padding:5px 10px;border:1px solid var(--border);border-radius:7px;font-size:12px;background:#fff;color:#1d1f29;cursor:pointer;"><option value="">全コース</option></select>
+                    <div style="font-size:14px;font-weight:700;color:#1d1f29;">${title} ステップ別完了率</div>
+                    <select id="${pre}-dropout-course-filter" onchange="_applyP26DropoutCourse('${pre}')" style="padding:5px 10px;border:1px solid var(--border);border-radius:7px;font-size:12px;background:#fff;color:#1d1f29;cursor:pointer;"><option value="">全コース</option></select>
                   </div>
                   <div style="font-size:11px;color:var(--muted);margin-bottom:14px;">各STEPを完了した人の割合（分母: プログラム開始者）</div>
-                  <canvas id="p26-dropout-step-chart" height="420"></canvas>
+                  <canvas id="${pre}-dropout-step-chart" height="420"></canvas>
                 </div>
                 <div style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px 20px;">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:2px;">
                     <div style="font-size:14px;font-weight:700;color:#1d1f29;">ステップ別完了率（表）</div>
-                    <select id="p26-dropout-course-filter2" onchange="document.getElementById('p26-dropout-course-filter').value=this.value;_applyP26DropoutCourse()" style="padding:5px 10px;border:1px solid var(--border);border-radius:7px;font-size:12px;background:#fff;color:#1d1f29;cursor:pointer;"><option value="">全コース</option></select>
+                    <select id="${pre}-dropout-course-filter2" onchange="document.getElementById('${pre}-dropout-course-filter').value=this.value;_applyP26DropoutCourse('${pre}')" style="padding:5px 10px;border:1px solid var(--border);border-radius:7px;font-size:12px;background:#fff;color:#1d1f29;cursor:pointer;"><option value="">全コース</option></select>
                   </div>
                   <div style="font-size:11px;color:var(--muted);margin-bottom:14px;">各STEPの完了人数・完了率（分母: プログラム開始者）</div>
-                  <div id="p26-dropout-step-table"></div>
+                  <div id="${pre}-dropout-step-table"></div>
                 </div>
               </div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px;">
                 <div style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px 20px;">
                   <div style="font-size:14px;font-weight:700;color:#1d1f29;margin-bottom:2px;">停滞者のステップ分布</div>
                   <div style="font-size:11px;color:var(--muted);margin-bottom:14px;">停滞者（目安より7日以上遅延）がどのSTEPで止まっているか</div>
-                  <canvas id="p26-dropout-stagnant-chart" height="300"></canvas>
+                  <canvas id="${pre}-dropout-stagnant-chart" height="300"></canvas>
                 </div>
                 <div style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px 20px;">
                   <div style="font-size:14px;font-weight:700;color:#1d1f29;margin-bottom:2px;">つまずきステップ</div>
                   <div style="font-size:11px;color:var(--muted);margin-bottom:14px;">進行中で目安より3日以上遅延している人がどのSTEPにいるか</div>
-                  <canvas id="p26-dropout-stuck-chart" height="300"></canvas>
+                  <canvas id="${pre}-dropout-stuck-chart" height="300"></canvas>
                 </div>
               </div>`;
-            window._p26ChartRows=p26Base;
+            post2026Charts=(_p26Sheet.length?_chartsHTML('p26','投稿プログラム②'):'')+(_p26App.length?`<div style="margin-top:22px;"></div>`+_chartsHTML('papp','投稿プログラム（アプリ）'):'');
+            window._p26ChartRows=_p26Sheet;window._pAppChartRows=_p26App;
           }
         }
       }
@@ -4225,17 +4379,17 @@ function _renderKPIPhaseBanner(gradYM){
       // KPI②カードは達成=赤・未達=青・データなし=グレーの色付き背景（白文字）
       const _kCkW='<svg width="13" height="13" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
       const _kXW='<svg width="13" height="13" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round"/></svg>';
-      const _kpi2Card=(label,pctV,cnt,target,range,listCount)=>{
-        const hasV=pctV!==null;
-        const ok=hasV&&pctV>=target;
-        const bg=!hasV?'#9aa0ab':(ok?'#bb4b4b':'#3f6aa8');
+      const _kpi2Card=(label,pctV,cnt,target,range,listCount,opt)=>{opt=opt||{};
+        const hasV=pctV!==null;const noT=target==null;
+        const ok=hasV&&!noT&&pctV>=target;
+        const bg=!hasV?'#9aa0ab':(noT?'#223049':(ok?'#bb4b4b':'#3f6aa8'));
         const fill=hasV?Math.min(100,Math.round(target?pctV/target*100:pctV)):0;
-        const badge=!hasV?`<span style="background:rgba(255,255,255,.2);color:#fff;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:700;white-space:nowrap;">データなし</span>`
+        const badge=noT&&hasV?'<span style="background:rgba(255,255,255,.14);color:#fff;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:700;white-space:nowrap;">参考</span>':!hasV?`<span style="background:rgba(255,255,255,.2);color:#fff;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:700;white-space:nowrap;">データなし</span>`
           :(ok?`<span style="display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,.22);color:#fff;border-radius:999px;padding:6px 13px;font-size:13px;font-weight:700;white-space:nowrap;">${_kCkW} 達成</span>`
               :`<span style="display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,.22);color:#fff;border-radius:999px;padding:6px 13px;font-size:13px;font-weight:700;white-space:nowrap;">${_kXW} 未達成</span>`);
-        const click=(_activeFCohortRows&&_activeFCohortRows.length)?`onclick="showFollowerRangeList(${range})"`:'';
+        const click=opt.click?`onclick="${opt.click}"`:((_activeFCohortRows&&_activeFCohortRows.length)?`onclick="showFollowerRangeList(${range})"`:'');
         const rangeM=String(range).match(/^(\d+),(\d+)/);
-        const rangeLabel=rangeM?`${(+rangeM[1]).toLocaleString()}〜${(+rangeM[2]-1).toLocaleString()}人`:'';
+        const rangeLabel=opt.chip?opt.chip:rangeM?`${(+rangeM[1]).toLocaleString()}〜${(+rangeM[2]-1).toLocaleString()}人`:((String(range).match(/'([^']*)'/)||[])[1]||'');
         const listChip=(hasV&&listCount!=null)?`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(255,255,255,.16);border-radius:9px;padding:8px 12px;margin-bottom:12px;"><span style="font-size:12px;opacity:.9;">${rangeLabel}</span><span style="font-size:16px;font-weight:800;font-feature-settings:'tnum' 1;">${listCount}<span style="font-size:11px;font-weight:600;opacity:.85;margin-left:2px;">人</span></span></div>`:'';
         return `<div ${click} style="background:${bg};border-radius:14px;padding:20px 22px;display:flex;flex-direction:column;color:#fff;${click?'cursor:pointer;':''}">
           <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:8px;"><span style="font-size:15px;font-weight:700;">${label}${click?'<span style="font-size:11px;opacity:.7;margin-left:6px;">→名前一覧</span>':''}</span>${badge}</div>
@@ -4243,7 +4397,7 @@ function _renderKPIPhaseBanner(gradYM){
           <div style="font-size:14px;opacity:.85;margin:8px 0 12px;">${hasV?`${cnt} / ${fCohortNEff}人`:'フォロワー読込で表示'}</div>
           ${listChip}
           <div style="height:9px;background:rgba(255,255,255,.22);border-radius:6px;overflow:hidden;margin-top:auto;"><div style="height:100%;width:${fill}%;background:#fff;border-radius:6px;"></div></div>
-          <div style="display:flex;justify-content:space-between;font-size:12px;opacity:.8;margin-top:6px;"><span>${hasV?pctV+'%':'—'}</span><span>目標 ${target}%</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:12px;opacity:.8;margin-top:6px;"><span>${hasV?pctV+'%':'—'}</span><span>${noT?'今日のフォロワー数':'目標 '+target+'%'}</span></div>
         </div>`;
       };
       // クリックで開くリスト（区切り範囲）の該当人数（メインの%と同じデータソースで算出）
@@ -4261,6 +4415,35 @@ function _renderKPIPhaseBanner(gradYM){
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px;flex-wrap:wrap;"><div style="display:flex;align-items:center;gap:8px;">${_icoBar}<span style="font-size:15px;font-weight:700;color:#1d1f29;">フォロワー達成率（KPI②）</span></div><span style="font-size:13px;color:#6c707b;font-weight:600;">対象 ${fCohortNEff||'—'}人</span></div>
         <div class="grad-bands-grid" style="grid-template-columns:repeat(3,1fr);">${c5}${c3}${c1}</div>
       </div>`;
+      // フェーズ2（3月卒業など）：1,000人以上率に加えて、今日のフォロワー数で500人以上・100人以上の割合と名前一覧を出す
+      if(phase.id==='phase2'){
+        const _B=(_csTargetForBands||(hasFollower?fCohortRows:null));
+        if(_B&&_B.length){
+          const _den=fCohortNEff||_B.length;
+          const _ach=r=>!!(r._f1000||r._f3000||r._f5000||r._f10000||r._mankuForm)||(r._todayFollower||0)>=1000; // 1,000人以上に届いた人
+          const _ge=lo=>_B.filter(r=>_ach(r)||(r._todayFollower||0)>=lo).length;
+          const n500=_ge(500),n100=_ge(100);const pc=n=>_den?+(n/_den*100).toFixed(1):0;
+          const lb5=_rng(500,1000),lb1=_rng(100,500);
+          // 目標：1,000人以上率の目標（卒業時の万垢率目標から逆算した値）×過去の比率。
+          // 2026年3〜11月卒業（計2,860名）の「卒業97日前」時点で、500人以上率は1,000人以上率の1.15倍、100人以上率は1.65倍だった。
+          // 1,000人以上率の目標と同じ進み方をすれば、卒業時の万垢率目標に届く計算。
+          const T1k=phase.kpi1000!=null?phase.kpi1000:null;
+          const t500=T1k!=null?+(T1k*1.15).toFixed(1):null,t100=T1k!=null?+(T1k*1.65).toFixed(1):null;
+          const k5=_kpi2Card('500人以上率',pc(n500),n500,t500,"500,1000,'500〜999人'",lb5);
+          const k100=_kpi2Card('100人以上率',pc(n100),n100,t100,"100,500,'100〜499人'",lb1);
+          // 初投稿完了率（今日まで）。目標は「90日以内の初投稿完了率」と同じ値
+          const _PSx={};(typeof postStandaloneRows!=='undefined'?postStandaloneRows:[]).forEach(q=>{const k=String(q._name||'').replace(/[\s　]/g,'');if(k&&!_PSx[k])_PSx[k]=q;});
+          const _posted=r=>{if(_ach(r)||r._f100||r._firstPost)return true;const q=_PSx[String(r._name||'').replace(/[\s　]/g,'')];return !!(q&&q._posts&&q._posts.some(Boolean));};
+          const fpRows=_B.filter(_posted),fpLow=fpRows.filter(r=>!_ach(r)&&!r._f100&&(r._todayFollower||0)<100);
+          window._p2Lists=window._p2Lists||{};window._p2Lists.fpLow=fpLow;
+          const kfp=_kpi2Card('初投稿完了率',pc(fpRows.length),fpRows.length,phase.fp90!=null?phase.fp90:null,"0,100,'初投稿済み・100人未満'",fpLow.length,{click:"_p2ShowList('fpLow','初投稿済み・100人未満')",chip:'初投稿済み・100人未満'});
+          var _p2BandSection=`<div style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px 20px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px;flex-wrap:wrap;"><div style="display:flex;align-items:center;gap:8px;">${_icoBar}<span style="font-size:15px;font-weight:700;color:#1d1f29;">フォロワー数の分布（今日のフォロワー数）</span></div><span style="font-size:13px;color:#6c707b;font-weight:600;">対象 ${_den}人</span></div>
+            <div style="font-size:11px;color:var(--muted);margin-bottom:14px;">「今日のフォロワー数がその人数以上の人＋すでに1,000人に届いた人」の割合。500人・100人の目標は、1,000人以上率の目標（${T1k??'—'}%）と同じ進み方で卒業時の万垢率目標に届く値（過去の卒業生の同じ時期の比率から計算）。初投稿完了率の目標は「90日以内の初投稿完了率」と同じ。カードの中の帯は今日のフォロワー数で数えた人数で、押すとアカウント一覧が開く。</div>
+            <div class="grad-bands-grid" style="grid-template-columns:repeat(3,1fr);">${k5}${k100}${kfp}</div>
+          </div>${_p90StopHTML(gradYM)}`;
+        }
+      }
     }
     // フェーズ2：1,000人以上達成率と90日以内プログラム完了率の2つで見る（週次レポートと同じ形）
     if(phase.id==='phase2'){
@@ -4285,8 +4468,8 @@ function _renderKPIPhaseBanner(gradYM){
           ${card('フォロワー1000人以上達成率',r1,act1000||0,n,T1)}
           ${card('90日以内の初投稿完了率',P?P.pct:null,P?P.k:0,P?P.n:0,T9)}
         </div>${bn}</div>`;
-      // 万垢率のカードと同じ紺色のカード2枚だけを出す（下の内訳は出さない）
-      kpi2Section='';
+      // 万垢率のカードと同じ紺色のカード2枚＋フォロワー数の分布（1,000人以上・500人以上・100人以上）
+      kpi2Section=(typeof _p2BandSection!=='undefined'&&_p2BandSection)?_p2BandSection:'';
       phaseTop=`<div class="grad-top-grid" style="grid-template-columns:1fr 1fr;"><div style="cursor:pointer;" title="クリックでボトルネック分析を表示" onclick="_toggleP2Tree('${gradYM}')">${_navyMetric({label:'フォロワー1000人以上達成率',refTag:'▸ クリックでボトルネック分析',hasV:r1!=null,pct:r1,count:act1000||0,denom:n,targetPct:T1})}</div>${_navyMetric({label:'90日以内の初投稿完了率',refTag:'初回HRから90日以内',hasV:!!P,pct:P?P.pct:null,count:P?P.k:0,denom:P?P.n:0,targetPct:T9})}</div><div id="p2-tree" style="display:none;margin-top:14px;"></div>`;
     }
     // ── 良いクラス／よくないクラス（フェーズ2〜4・投稿数＋フォロワー数の複合スコア）──
@@ -4860,6 +5043,7 @@ function _renderKPIPhaseBanner(gradYM){
       ${(()=>{const Q=[{m:['2026/08','2026/09','2026/10'],t:21.25,fp:31.61,lb:'第4期（8〜10月）'},{m:['2026/11','2026/12','2027/01'],t:20.4,fp:27.27,lb:'第1Q（11〜1月）'},{m:['2027/02','2027/03','2027/04'],t:21.9,fp:29.08,lb:'第2Q（2〜4月）',r1:{'2027/02':25,'2027/03':26,'2027/04':27}},{m:['2027/05','2027/06','2027/07'],t:23.17,fp:30.86,lb:'第3Q（5〜7月）'},{m:['2027/08','2027/09','2027/10'],t:24.53,fp:32.68,lb:'第4Q（8〜10月）'}].find(q=>q.m.includes(gradYM));window._curQ=Q;return !!Q;})()&&typeof csNumRows!=='undefined'&&csNumRows.length?(()=>{
         const _Q=window._curQ;const qRows=csNumRows.filter(r=>_Q.m.includes(r._gradYm));
         if(!qRows.length)return'';
+        if(phase.id==='prep')return''; // 準備期間の卒業月ではクオーターKGIカードを出さない
         var _qFpGoal=null;if(typeof GAP_YM!=='undefined'&&_Q.m.every(m=>GAP_YM.includes(m))){let n=0,mk=0,fpN=0,fpMk=0;_Q.m.forEach(m=>{const i=GAP_YM.indexOf(m);const c=qRows.filter(r=>r._gradYm===m).length;const fpm=(GAP_P30[i]*GAP_M30[m]+(GAP_FP[i]-GAP_P30[i])*17.8)/GAP_FP[i];n+=c;mk+=c*GAP_MK[i];const cf=c*GAP_FP[i]/100;fpN+=cf;fpMk+=cf*fpm;});if(n){_Q.t=+(mk/n).toFixed(1);_qFpGoal=+(fpMk/fpN).toFixed(1);}}
         // 第2Q：万垢率ではなく、初回HRから90日目までのフォロワー1000人以上達成率で見る
         if(_Q.r1){
@@ -5039,7 +5223,10 @@ function _renderKPIPhaseBanner(gradYM){
   if(_p26Anchor&&post2026Charts)_p26Anchor.innerHTML=post2026Charts;
   // 投稿プログラム② 離脱分析4チャートをバナー描画後に生成
   if(window._p26ChartRows&&window._p26ChartRows.length&&document.getElementById('p26-dropout-step-chart')){
-    _renderPost2026DropoutCharts(window._p26ChartRows);
+    _renderPost2026DropoutCharts(window._p26ChartRows,'p26');
+  }
+  if(window._pAppChartRows&&window._pAppChartRows.length&&document.getElementById('papp-dropout-step-chart')){
+    _renderPost2026DropoutCharts(window._pAppChartRows,'papp');
   }
   // ジャンル別 占有率の円グラフをバナー描画後に生成
   if(window._genrePieChart){try{window._genrePieChart.destroy();}catch(e){}window._genrePieChart=null;}
@@ -5209,7 +5396,7 @@ function processPostDataStandalone(raw, fname='投稿数データ'){
     let _enrollMonth=ym(pd(_enrollRaw))||_normalizeGM(_enrollRaw)||'';
     // BS列（卒業月）を取得
     const _gradMonth=_gradMonthKey?String(r[_gradMonthKey]||'').trim():'';
-    return{_raw:r,_name:name,_className:className,_course:_normCourse(course),_multiCourse,_posts:posts,_postCount:postCount,
+    return{_raw:r,_name:name,_className:className,_course:_normCourse(course),_outC:OUTLIER_COURSES.includes(_normCourse(course,true)),_multiCourse,_posts:posts,_postCount:postCount,
       _firstPost:firstPost,_lastPost:lastPost,
       _post10in30:post10in30,_post30in50:post30in50,_firstPostMonth:firstPostMonth,_maxPosts:maxPosts,
       _enrollMonth,_mg,
@@ -5612,32 +5799,39 @@ function _renderNppDropoutCharts(cohortRows){
 }
 
 // 投稿プログラム② 用の離脱分析4チャート（NPPと同構造）
-let _p26DropoutStepChart=null,_p26DropoutStagnantChart=null,_p26DropoutStuckChart=null,_p26DropoutCourseChart=null;
-function _applyP26DropoutCourse(){
-  if(window._p26DropoutAllRows&&window._p26DropoutAllRows.length)_renderPost2026DropoutCharts(window._p26DropoutAllRows);
+// pre='p26'＝投稿プログラム②（シート）、pre='papp'＝投稿プログラム（アプリ）。チャートは pre ごとに持つ
+const _p26Ch={};
+function _applyP26DropoutCourse(pre){
+  pre=pre||'p26';const A=(window._p26DropoutAll||{})[pre];
+  if(A&&A.length)_renderPost2026DropoutCharts(A,pre);
 }
-function _renderPost2026DropoutCharts(cohortRows){
+function _renderPost2026DropoutCharts(cohortRows,pre){
+  pre=pre||'p26';
   const _dc=(c)=>{if(c){try{c.destroy();}catch(e){}}return null;};
   if(!cohortRows||!cohortRows.length)return;
-  window._p26DropoutAllRows=cohortRows;
-  const _cfP=document.getElementById('p26-dropout-course-filter');
+  window._p26DropoutAll=window._p26DropoutAll||{};window._p26DropoutAll[pre]=cohortRows;
+  const $=id=>document.getElementById(pre+id);
+  const _cfP=$('-dropout-course-filter');
   if(_cfP){
     const cur=_cfP.value;
     const courses=[...new Set(cohortRows.map(r=>(r._course||'').replace(/講座_/g,'').trim()).filter(Boolean))].sort();
     _cfP.innerHTML='<option value="">全コース</option>'+courses.map(c=>`<option value="${c}">${c}</option>`).join('');
     if(cur&&courses.includes(cur))_cfP.value=cur;
-    const _cfP2=document.getElementById('p26-dropout-course-filter2');
+    const _cfP2=$('-dropout-course-filter2');
     if(_cfP2){_cfP2.innerHTML=_cfP.innerHTML;_cfP2.value=_cfP.value;}
     if(_cfP.value)cohortRows=cohortRows.filter(r=>(r._course||'').replace(/講座_/g,'').trim()===_cfP.value);
     if(!cohortRows.length)return;
   }
-  const steps=POST2026_STEP_DEFS;
+  // アプリはアプリにあるSTEPだけ（名前つき）で見る
+  const steps=(pre==='papp'&&window.APP_STEP_DEFS&&window.APP_STEP_DEFS.length)?window.APP_STEP_DEFS:POST2026_STEP_DEFS;
+  // r._ci（②の51STEPでの次のSTEP）を、このグラフのSTEP一覧での位置に直す
+  const _ciOf=r=>{if(steps!==POST2026_STEP_DEFS){let li=-1;steps.forEach((d,i)=>{if(r._sd&&r._sd[d.colKey])li=i;});return li+1;}return r._ci==null?-1:r._ci;};
   const dn=cohortRows.filter(r=>r._start);
-  const cv1=document.getElementById('p26-dropout-step-chart');
+  const cv1=$('-dropout-step-chart');
   if(cv1&&dn.length){
-    _p26DropoutStepChart=_dc(_p26DropoutStepChart);
+    _p26Ch[pre+'Step']=_dc(_p26Ch[pre+'Step']);
     const rates=steps.map(d=>Math.round(dn.filter(r=>r._sd[d.colKey]).length/dn.length*100));
-    _p26DropoutStepChart=_safeNewChart(cv1,{
+    _p26Ch[pre+'Step']=_safeNewChart(cv1,{
       type:'bar',
       data:{labels:steps.map(d=>d.label),datasets:[{data:rates,backgroundColor:'rgba(63,106,168,.8)',borderRadius:4}]},
       options:{indexAxis:'y',responsive:true,
@@ -5647,14 +5841,14 @@ function _renderPost2026DropoutCharts(cohortRows){
         scales:{x:{beginAtZero:true,max:100,ticks:{callback:v=>v+'%',font:{size:9}}},y:{ticks:{font:{size:8}}}}}
     });
   }
-  const cv2=document.getElementById('p26-dropout-stagnant-chart');
+  const cv2=$('-dropout-stagnant-chart');
   if(cv2){
-    _p26DropoutStagnantChart=_dc(_p26DropoutStagnantChart);
+    _p26Ch[pre+'Stagnant']=_dc(_p26Ch[pre+'Stagnant']);
     const counts=new Array(steps.length).fill(0);
-    cohortRows.filter(r=>r._stag).forEach(r=>{if(r._ci>=0&&r._ci<steps.length)counts[r._ci]++;});
+    cohortRows.filter(r=>r._stag).forEach(r=>{const i=_ciOf(r);if(i>=0&&i<steps.length)counts[i]++;});
     const nz=steps.map((d,i)=>({label:d.label,count:counts[i]})).filter(d=>d.count>0);
     if(nz.length){
-      _p26DropoutStagnantChart=_safeNewChart(cv2,{
+      _p26Ch[pre+'Stagnant']=_safeNewChart(cv2,{
         type:'bar',
         data:{labels:nz.map(d=>d.label),datasets:[{data:nz.map(d=>d.count),backgroundColor:'rgba(187,75,75,.8)',borderRadius:4}]},
         options:{indexAxis:'y',responsive:true,
@@ -5668,14 +5862,14 @@ function _renderPost2026DropoutCharts(cohortRows){
       ctx.fillText('停滞者なし',cv2.width/2,cv2.height/2);
     }
   }
-  const cv3=document.getElementById('p26-dropout-stuck-chart');
+  const cv3=$('-dropout-stuck-chart');
   if(cv3){
-    _p26DropoutStuckChart=_dc(_p26DropoutStuckChart);
+    _p26Ch[pre+'Stuck']=_dc(_p26Ch[pre+'Stuck']);
     const counts=new Array(steps.length).fill(0);
-    cohortRows.filter(r=>['inprog','expired'].includes(r._fs)&&r._cd!=null&&r._cd>=3).forEach(r=>{if(r._ci>=0&&r._ci<steps.length)counts[r._ci]++;});
+    cohortRows.filter(r=>['inprog','expired'].includes(r._fs)&&r._cd!=null&&r._cd>=3).forEach(r=>{const i=_ciOf(r);if(i>=0&&i<steps.length)counts[i]++;});
     const nz=steps.map((d,i)=>({label:d.label,count:counts[i]})).filter(d=>d.count>0);
     if(nz.length){
-      _p26DropoutStuckChart=_safeNewChart(cv3,{
+      _p26Ch[pre+'Stuck']=_safeNewChart(cv3,{
         type:'bar',
         data:{labels:nz.map(d=>d.label),datasets:[{data:nz.map(d=>d.count),backgroundColor:'rgba(63,106,168,.8)',borderRadius:4}]},
         options:{indexAxis:'y',responsive:true,
@@ -5689,13 +5883,13 @@ function _renderPost2026DropoutCharts(cohortRows){
       ctx.fillText('つまずき者なし',cv3.width/2,cv3.height/2);
     }
   }
-  const cv4=document.getElementById('p26-dropout-course-chart');
+  const cv4=$('-dropout-course-chart');
   if(cv4){
-    _p26DropoutCourseChart=_dc(_p26DropoutCourseChart);
+    _p26Ch[pre+'Course']=_dc(_p26Ch[pre+'Course']);
     const courses=[...new Set(dn.map(r=>(r._course||'').trim()).filter(Boolean))].sort();
     const rates=courses.map(c=>{const cr=dn.filter(r=>(r._course||'').trim()===c);return cr.length?+(cr.filter(r=>r._in30).length/cr.length*100).toFixed(1):0;});
     if(courses.length){
-      _p26DropoutCourseChart=_safeNewChart(cv4,{
+      _p26Ch[pre+'Course']=_safeNewChart(cv4,{
         type:'bar',
         data:{labels:courses,datasets:[{label:'30日以内達成率',data:rates,backgroundColor:'rgba(63,143,107,.8)',borderRadius:4}]},
         options:{responsive:true,
@@ -5711,14 +5905,14 @@ function _renderPost2026DropoutCharts(cohortRows){
     }
   }
   // ステップ別完了率（表）
-  const tblEl=document.getElementById('p26-dropout-step-table');
+  const tblEl=$('-dropout-step-table');
   if(tblEl&&dn.length){
     const thS='padding:8px 10px;text-align:right;font-size:11px;font-weight:700;color:#6c707b;border-bottom:2px solid #e7e8ec;white-space:nowrap;';
     const rows=steps.map(d=>{
       const cnt=dn.filter(r=>r._sd[d.colKey]).length;
       const pct=Math.round(cnt/dn.length*100);
       return `<tr style="border-bottom:1px solid #f1f5f9;">
-        <td style="padding:7px 10px;font-size:12px;color:#1d1f29;white-space:nowrap;">${d.label}</td>
+        <td style="padding:7px 10px;font-size:12px;color:#1d1f29;"><span style="white-space:nowrap;">${d.label}</span>${d.name?`<span style="color:#6c707b;margin-left:6px;">${d.name}</span>`:''}</td>
         <td style="padding:7px 10px;text-align:right;font-size:12px;color:#6c707b;">${cnt}人</td>
         <td style="padding:7px 10px;text-align:right;font-size:12px;font-weight:700;color:#3f6aa8;">${pct}%</td>
       </tr>`;
@@ -5918,7 +6112,8 @@ function _classifyAppointerAd(raw){
 }
 
 // コース名の正規化：「（値上げ後）」などの表記は無いものとして扱う
-function _normCourse(s){return [...new Set(String(s||'').replace(/[（(]\s*値上げ後\s*[）)]/g,'').replace(/値上げ後/g,'').split(/[,、]/).map(x=>x.trim()).filter(Boolean))].join(', ');}
+// keep=true のときは「講座_」を残す（外れ値コースの判定用）。通常は「講座_特進コース」→「特進コース」のようにまとめる
+function _normCourse(s,keep){return [...new Set(String(s||'').replace(/[（(]\s*値上げ後\s*[）)]/g,'').replace(/値上げ後/g,'').split(/[,、]/).map(x=>x.trim()).map(x=>keep?x:x.replace(/^講座_\s*/,'')).filter(Boolean))].join(', ');}
 
 // ジャンル名の正規化（14カテゴリにキーワードで寄せる・グローバル）
 function _normalizeGenre(raw){
@@ -6160,9 +6355,10 @@ function _wrProgBreak(ym){
   };
   _wrProgBreak._L=[];
   const npp=mk('新投稿プログラム',(typeof nppAllRows!=='undefined'?nppAllRows:[]).filter(r=>!r._dupPP2&&!r._isOutlier),r=>r._progStart||r._start||r._step1d,r=>r._step18raw);
-  const pp2=mk('投稿プログラム②',(typeof post2026AllRows!=='undefined'?post2026AllRows:[]).filter(r=>!r._isOutlier),r=>r._start,r=>r._step18d);
-  const tot={label:'合計',n:npp.n+pp2.n,done:npp.done+pp2.done,in60:npp.in60+pp2.in60,stuck:{}};
-  [npp,pp2].forEach(p=>Object.entries(p.stuck).forEach(([k,v])=>{tot.stuck[k]=(tot.stuck[k]||0)+v;}));
+  const pp2=mk('投稿プログラム②',(typeof post2026AllRows!=='undefined'?post2026AllRows:[]).filter(r=>!r._isOutlier&&!r._isApp),r=>r._start,r=>r._step18d);
+  const app=mk('投稿プログラム（アプリ）',(typeof post2026AllRows!=='undefined'?post2026AllRows:[]).filter(r=>!r._isOutlier&&r._isApp),r=>r._start,r=>r._step18d);
+  const tot={label:'合計',n:npp.n+pp2.n+app.n,done:npp.done+pp2.done+app.done,in60:npp.in60+pp2.in60+app.in60,stuck:{}};
+  [npp,pp2,app].forEach(p=>Object.entries(p.stuck).forEach(([k,v])=>{tot.stuck[k]=(tot.stuck[k]||0)+v;}));
   // 属性ごとの60日以内完了率（コース・広告/非広告・年代・職業・性別）
   const nk=s=>String(s||'').replace(/[\s　]/g,'').replace(/[（(].*?[）)]/g,'');
   const si=(typeof studentInfoMap!=='undefined')?studentInfoMap:{};
@@ -6194,7 +6390,7 @@ function _wrProgBreak(ym){
   const el=LL.map(x=>Math.floor((now-x.s)/86400000)).sort((a,b)=>a-b);
   const byCourse=[['全体',LL],...Object.entries(cm).filter(([,v])=>v.length>=3)].map(([k,v])=>({k,n:v.length,in30:v.filter(x=>within(x,30)).length,in50:v.filter(x=>within(x,50)).length,in60:v.filter(x=>within(x,60)).length,done:v.filter(x=>x.d).length}));
   const stepFunnel=Array.from({length:18},(_,i)=>LL.filter(x=>x.d||x.l>=i+1).length);
-  return {startYm:sm,progs:[npp,pp2],total:tot,attr,attrBase:+(base*100).toFixed(1),cross:cross.slice(0,10),byCourse,stepFunnel,stu:(()=>{const n0=new Date();return _wrProgBreak._L.map(x=>[x.nm,x.cls,x.c.replace(/講座_/g,'').replace(/コース/g,''),x.mg,x.d?18:Math.min(17,x.l),x.d?1:0,Math.round((n0-x.s)/864e5),x.lsd?Math.round((n0-x.lsd)/864e5):null]);})(),elapsed:el.length?el[Math.floor(el.length/2)]:null};
+  return {startYm:sm,progs:[npp,pp2].concat(app.n?[app]:[]),total:tot,attr,attrBase:+(base*100).toFixed(1),cross:cross.slice(0,10),byCourse,stepFunnel,stu:(()=>{const n0=new Date();return _wrProgBreak._L.map(x=>[x.nm,x.cls,x.c.replace(/講座_/g,'').replace(/コース/g,''),x.mg,x.d?18:Math.min(17,x.l),x.d?1:0,Math.round((n0-x.s)/864e5),x.lsd?Math.round((n0-x.lsd)/864e5):null]);})(),elapsed:el.length?el[Math.floor(el.length/2)]:null};
 }
 
 // 担当MG（プログラムシートの「担当MG名」）ごとの投稿状況（5名以上の担当のみ）
@@ -6425,13 +6621,30 @@ function _wrTreeRef(ym){
   window._wrTreeRefCache[E]=o;return o;
 }
 
+// フェーズ1：先月の同じ時期（1つ前の開始月の生徒を、今日のちょうど1か月前の時点で見た60日以内プログラム完了率）
+// 例：12/16に5月卒業（11月開始）を見るとき → 4月卒業（10月開始）の11/16時点
+function _wrP1Prev(ym){try{
+  const sm=(typeof _gradMonthToNPPMonth==='function')?_gradMonthToNPPMonth(ym):null;if(!sm)return null;
+  const [sy,smo]=sm.split('/').map(Number);const pd=new Date(sy,smo-2,1);const psm=pd.getFullYear()+'/'+String(pd.getMonth()+1).padStart(2,'0');
+  const now=new Date();const cut=new Date(now.getFullYear(),now.getMonth()-1,now.getDate(),23,59,59);
+  const toD=v=>{if(!v)return null;const d=(v instanceof Date)?v:new Date(v);return isNaN(d)?null:d;};
+  const ymOf=d=>d?d.getFullYear()+'/'+String(d.getMonth()+1).padStart(2,'0'):null;
+  let n=0,k=0;
+  const add=(rows,sf,df)=>rows.forEach(r=>{const s=toD(sf(r));if(!s||ymOf(s)!==psm)return;n++;const d=toD(df(r));if(!d||d>cut)return;const dd=Math.round((d-s)/86400000);if(dd>=0&&dd<=60)k++;});
+  add((typeof nppAllRows!=='undefined'?nppAllRows:[]).filter(r=>!r._dupPP2&&!r._isOutlier),r=>r._progStart||r._start||r._step1d,r=>r._step18raw);
+  add((typeof post2026AllRows!=='undefined'?post2026AllRows:[]).filter(r=>!r._isOutlier),r=>r._start,r=>r._step18d);
+  if(!n)return null;
+  let gy=null;try{const gm=new Date(sy,smo-2+6,1);gy=gm.getFullYear()+'/'+String(gm.getMonth()+1).padStart(2,'0');}catch(e){}
+  return {startYm:psm,gradYm:gy,at:cut.toISOString(),n:k,dn:n,pct:+(k/n*100).toFixed(1)};}catch(e){return null;}}
 // フェーズ1：今のペースで全員が開始から60日を迎えたときの、60日以内プログラム完了率の予測
 // 60日を過ぎた生徒は確定、まだの生徒は「過去の開始月で、同じ経過日数の時点で未完了だった人が60日までに完了した割合」で上積み
 function _wrP1Forecast(ym){try{
   const B=_wrProgBreak(ym);if(!B||!B.total||!B.total.n)return null;const sm=B.startYm;const now=new Date(),DAY=864e5;
   const toD=v=>{if(v==null||v==='')return null;const d=v instanceof Date?v:new Date(v);return isNaN(d)||d.getFullYear()<2000?null:d;};
-  const rows=[...(typeof nppAllRows!=='undefined'?nppAllRows.filter(r=>!r._dupPP2):[]),...(typeof post2026AllRows!=='undefined'?post2026AllRows:[])];
-  const st=r=>toD(r._start||r._step1d),dn=r=>toD(r._step18raw||r._step18d);const ymOf=d=>d.getFullYear()+'/'+String(d.getMonth()+1).padStart(2,'0');
+  // 数える生徒は「今」の完了率（_wrProgBreak）と同じ：外れ値を除き、開始日・完了日の列もそろえる
+  const rows=[...(typeof nppAllRows!=='undefined'?nppAllRows.filter(r=>!r._dupPP2&&!r._isOutlier).map(r=>({s:toD(r._progStart||r._start||r._step1d),d:toD(r._step18raw)})):[]),...(typeof post2026AllRows!=='undefined'?post2026AllRows.filter(r=>!r._isOutlier).map(r=>({s:toD(r._start),d:toD(r._step18d)})):[])];
+  // 完了日が開始日より前（入力ミス）は「完了」に数えない（今の完了率と同じ扱い）
+  const st=r=>r.s,dn=r=>(r.d&&r.s&&r.d>=r.s)?r.d:null;const ymOf=d=>d.getFullYear()+'/'+String(d.getMonth()+1).padStart(2,'0');
   const cur=rows.filter(r=>{const s=st(r);return s&&ymOf(s)===sm;});
   const past=rows.filter(r=>{const s=st(r);return s&&ymOf(s)<sm&&(now-s)/DAY>=60;});
   let ok=0,exp=0;
@@ -6459,14 +6672,58 @@ function _wrP90(ym){try{
     const si=lk(SI,r._name)||{};const c=String(r._course||'');
     const _nk2=s=>String(s||'').replace(/[\s　]/g,'');let ap='';try{if(!window._apIdx){window._apIdx={};[...(typeof nppAllRows!=='undefined'?nppAllRows:[]),...(typeof post2026AllRows!=='undefined'?post2026AllRows:[]),...(typeof allRows!=='undefined'?allRows:[])].forEach(x=>{const nm=x._name||(x._raw&&(x._raw['表示名']||x._raw['名前']));const a=String(x._appointer||'').trim();if(a){const kk=_nk2(nm);if(kk&&!window._apIdx[kk])window._apIdx[kk]=a;}});}ap=window._apIdx[_nk2(r._name)]||'';}catch(e){}
     const _g=(typeof _normalizeGenre==='function'?_normalizeGenre(r._genre||''):r._genre)||'';
-    L.push({ok,stop,name:r._name,cls:String(r._teacher||'')+String(r._class||''),sex:si._gender||'',genre:(_g&&!/^（|未設定/.test(_g))?_g:'未設定',ap:ap||'（記録なし）',link:r._igUrl||'',age:si._ageBand||'',job:(si._job&&!/不明/.test(si._job))?si._job:'',course:/特進|コミット/.test(c)?'特進・コミット':(/ベーシック/.test(c)?'ベーシック':(/プレミアム/.test(c)?'プレミアムプラス':''))});});
+    L.push({ok,stop,prog:pg?String(pg._prog||''):'',lastN:(pg&&typeof _xaLastStep==='function')?_xaLastStep(pg):null,pgRow:pg,row:r,name:r._name,cls:String(r._teacher||'')+String(r._class||''),sex:si._gender||'',genre:(_g&&!/^（|未設定/.test(_g))?_g:'未設定',ap:ap||'（記録なし）',link:r._igUrl||'',age:si._ageBand||'',job:(si._job&&!/不明/.test(si._job))?si._job:'',course:/特進|コミット/.test(c)?'特進・コミット':(/ベーシック/.test(c)?'ベーシック':(/プレミアム/.test(c)?'プレミアムプラス':''))});});
   const n=L.length,k=L.filter(x=>x.ok).length;if(!n)return null;
   const st={};L.filter(x=>!x.ok).forEach(x=>{st[x.stop]=(st[x.stop]||0)+1;});
   const grp=f=>{const mm={};L.forEach(x=>{const v=f(x);if(!v)return;(mm[v]=mm[v]||{n:0,k:0}).n++;if(x.ok)mm[v].k++;});return Object.entries(mm).filter(([,o])=>o.n>=8).map(([v,o])=>({v,n:o.n,k:o.k,pct:+(o.k/o.n*100).toFixed(1)})).sort((a,b)=>a.pct-b.pct);};
   const _dist=(A,f)=>{const m={};A.forEach(x=>{const v=f(x)||'不明';m[v]=(m[v]||0)+1;});return Object.entries(m).sort((a,b)=>b[1]-a[1]);};
   const _base={age:_dist(L,x=>x.age),job:_dist(L,x=>x.job),course:_dist(L,x=>x.course),sex:_dist(L,x=>x.sex)};
   const stopAttr=Object.entries(st).filter(([s])=>/^(STEP|SP|AP|PP)\d/.test(s)).sort((a,b)=>b[1]-a[1]).slice(0,4).map(([s])=>{const A=L.filter(x=>!x.ok&&x.stop===s);return {s,n:A.length,age:_dist(A,x=>x.age),job:_dist(A,x=>x.job),course:_dist(A,x=>x.course),sex:_dist(A,x=>x.sex),genre:_dist(A,x=>x.genre),ap:_dist(A,x=>x.ap),list:A.map(x=>({name:x.name,cls:x.cls,course:x.course,age:x.age||'不明',job:x.job||'不明',genre:x.genre,ap:x.ap,link:x.link}))};});
-  return {n,k,pct:+(k/n*100).toFixed(1),stops:Object.entries(st).sort((a,b)=>b[1]-a[1]).slice(0,6),age:grp(x=>x.age),course:grp(x=>x.course),job:grp(x=>x.job),stopAttr,base:_base};}catch(e){return null;}}
+  return {rows:L,n,k,pct:+(k/n*100).toFixed(1),stops:Object.entries(st).sort((a,b)=>b[1]-a[1]).slice(0,6),age:grp(x=>x.age),course:grp(x=>x.course),job:grp(x=>x.job),stopAttr,base:_base};}catch(e){return null;}}
+// フェーズ2：カードを押したときの名前一覧（window._p2Lists に入れた行を出す）
+function _p2ShowList(key,label){const L=(window._p2Lists||{})[key]||[];const rows=L.slice().sort((a,b)=>(b._todayFollower||0)-(a._todayFollower||0));_renderFollowerListModal(rows,label,`${rows.length}名 ／ フォロワー数の多い順`,{barColor:'#3f6aa8'});}
+// フェーズ2：90日以内に初投稿していない人が、どこで止まっているか（区分ごと・STEPごとの人数。押すと名前一覧）
+function _p90StopHTML(ym){try{
+  const P=_wrP90(ym);if(!P||!P.rows)return '';const NG=P.rows.filter(x=>!x.ok);if(!NG.length)return '';
+  window._p2Lists=window._p2Lists||{};
+  const NPPN={};(typeof NPP_STEP_DEFS!=='undefined'?NPP_STEP_DEFS:[]).forEach(d=>{NPPN[d.step]=d.label.replace(/^STEP\d+\s*/,'');});
+  const OLD=n=>n<=10?'SP'+n:(n<=15?'AP'+(n-10):'PP'+(n-15));
+  const cat=x=>x.stop==='90日を過ぎて初投稿'?'late':x.stop==='完了・投稿記録なし'?'done':(x.stop==='未着手'||x.lastN===0)?'none':x.stop==='プログラム記録なし'?'norec':'mid';
+  const CAT=[['mid','プログラムの途中で止まっている','#3f6aa8'],['none','プログラムを始めていない','#bb4b4b'],['done','プログラムは完了・投稿の記録なし','#c0762e'],['late','90日を過ぎてから初投稿','#3f8f6b'],['norec','プログラムの記録なし','#9aa0ab']];
+  const by={};NG.forEach(x=>{(by[cat(x)]=by[cat(x)]||[]).push(x);});
+  CAT.forEach(([k])=>{window._p2Lists['p90_'+k]=(by[k]||[]).map(x=>x.row);});
+  const chips=CAT.filter(([k])=>by[k]&&by[k].length).map(([k,lb,c])=>`<div onclick="_p2ShowList('p90_${k}','${lb}')" style="cursor:pointer;border:1px solid var(--border);border-left:5px solid ${c};border-radius:10px;padding:10px 14px;background:#fff;">
+      <div style="font-size:12px;font-weight:700;color:#4a4f5e;">${lb}</div>
+      <div style="font-size:26px;font-weight:800;color:${c};line-height:1.2;">${by[k].length}<span style="font-size:13px;font-weight:700;">名</span><span style="font-size:12px;color:#94a3b8;font-weight:600;margin-left:6px;">${(by[k].length/NG.length*100).toFixed(0)}%</span></div></div>`).join('');
+  // 途中で止まっている人：次にやるSTEPごと（大きいSTEPでまとめ、中の小STEPの内訳も出す）
+  //  投稿プログラム②：STEP1-1〜19-2の順で、最後に終えた小STEPの次（名前はアプリのSTEP名）
+  //  新投稿プログラム：STEP1〜19 ／ 投稿プログラム①：SP/AP/PP
+  const mid=by.mid||[];const st={};
+  const P2K=(typeof POST2026_STEP_KEYS!=='undefined')?POST2026_STEP_KEYS:[];const AN={};(window.APP_STEP_DEFS||[]).forEach(d=>{AN[d.colKey]=d.name;});
+  const _p2Next=pg=>{const sd=(pg&&pg._sd)||{};let li=-1;P2K.forEach((k,i)=>{if(sd[k])li=i;});const k=P2K[li+1];return k?k.replace('完了日',''):null;};
+  mid.forEach(x=>{const old=/①/.test(x.prog),p2=x.prog==='投稿プログラム②';let maj,sub=null;
+    if(p2){sub=_p2Next(x.pgRow);if(!sub)return;maj=+((sub.match(/^STEP(\d+)/)||[])[1]||0);}else maj=(x.lastN||0)+1;
+    const key=(old?'o':'n')+maj;
+    (st[key]=st[key]||{old,nx:maj,lb:old?`${OLD(maj)}（投稿プログラム①）`:`STEP${maj}`,nm:old?'':(NPPN[maj]||''),L:[],sub:{}}).L.push(x);
+    if(sub){st[key].sub[sub]=(st[key].sub[sub]||0)+1;}});
+  const S=Object.values(st).sort((a,b)=>(a.old-b.old)||(a.nx-b.nx));const mx=Math.max(1,...S.map(o=>o.L.length));
+  S.forEach(o=>{window._p2Lists['p90s_'+(o.old?'o':'n')+o.nx]=o.L.map(x=>x.row);});
+  const subTxt=o=>Object.entries(o.sub).sort((a,b)=>{const f=t=>t.replace('STEP','').split('-').map(Number);const A=f(a[0]),B=f(b[0]);return A[0]-B[0]||A[1]-B[1];}).map(([k,n])=>`${k.replace('STEP','')} ${AN[k+'完了日']||''} <strong>${n}</strong>`).join('　／　');
+  const progN=p=>mid.filter(x=>x.prog===p).length;
+  const bars=S.map(o=>{const k='p90s_'+(o.old?'o':'n')+o.nx;const np=o.L.filter(x=>x.prog==='新投稿プログラム').length,p2=o.L.filter(x=>x.prog==='投稿プログラム②').length;
+    return `<div onclick="_p2ShowList('${k}','次は${o.lb.replace(/'/g,'')}')" style="display:grid;grid-template-columns:220px 1fr 70px;align-items:center;gap:10px;padding:5px 0;cursor:pointer;border-bottom:1px solid #f3f4f6;">
+      <span style="font-size:12.5px;color:#1d1f29;">次は <strong>${o.lb}</strong>${o.nm&&!Object.keys(o.sub).length?` <span style="color:#6c707b;font-size:11.5px;">${o.nm}</span>`:''}</span>
+      <span style="height:14px;background:#eef0f3;border-radius:7px;overflow:hidden;display:flex;"><span style="width:${o.old?o.L.length/mx*100:np/mx*100}%;background:${o.old?'#9aa0ab':'#c0762e'};"></span><span style="width:${o.old?0:p2/mx*100}%;background:#3f6aa8;"></span></span>
+      <strong style="text-align:right;font-size:13px;">${o.L.length}名</strong>
+      ${Object.keys(o.sub).length?`<span style="grid-column:1/-1;font-size:11px;color:#6c707b;padding-left:12px;margin-top:-2px;">${subTxt(o)}</span>`:''}</div>`;}).join('');
+  return `<div style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px 20px;margin-top:14px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:4px;"><span style="font-size:15px;font-weight:700;color:#1d1f29;">90日以内に初投稿していない人が止まっている場所</span><span style="font-size:13px;color:#6c707b;font-weight:600;">${NG.length}名 ／ 全体${P.n}名</span></div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:12px;">「90日以内」は初回HR（卒業予定日の180日前）から数える。STEPは今日の時点で最後に終えたSTEPの次。四角や棒を押すと名前一覧が開く。</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:16px;">${chips}</div>
+    ${S.length?`<div style="font-size:13px;font-weight:800;color:#1d1f29;margin-bottom:4px;">プログラムの途中で止まっている${mid.length}名：次にやるSTEP（下の小さい字は小STEPごとの人数）</div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:8px;"><span style="display:inline-block;width:10px;height:10px;background:#c0762e;border-radius:2px;margin-right:4px;"></span>新投稿プログラム ${progN('新投稿プログラム')}名　<span style="display:inline-block;width:10px;height:10px;background:#3f6aa8;border-radius:2px;margin:0 4px 0 8px;"></span>投稿プログラム② ${progN('投稿プログラム②')}名　<span style="display:inline-block;width:10px;height:10px;background:#9aa0ab;border-radius:2px;margin:0 4px 0 8px;"></span>投稿プログラム① ${mid.filter(x=>/①/.test(x.prog)).length}名</div>${bars}`:''}
+  </div>`;
+}catch(e){console.warn('[90日初投稿の止まり場所]',e);return '';}}
 // フェーズ2：1,000人以上率のボトルネック（ロジックツリー）。過去（5〜9月卒業）の同じ時点と比べる
 function _toggleP2Tree(ym){const el=document.getElementById('p2-tree');if(!el)return;if(el.style.display==='block'){el.style.display='none';return;}el.innerHTML=_p2TreeHtml(ym);el.style.display='block';}
 function _p2TreeHtml(ym){try{
@@ -6647,7 +6904,7 @@ function _wrBuildData0(){
       postMed:med(rs.map(r=>r._postCount)),postAvg:(()=>{const v=rs.map(r=>r._postCount).filter(x=>x!=null);return v.length?+(v.reduce((a,b)=>a+b,0)/v.length).toFixed(1):null;})(),post30:rs.filter(r=>(r._postCount||0)>=30).length,noPost:rs.filter(r=>!r._postCount&&!r._firstPost).length,
       land:land?+land:null,landN:landN?+landN:null,p1,daysLeft:Math.ceil((lim-now)/86400000),
       progBreak:(ph.id==='prep'||ph.id==='phase1')?_wrProgBreak(ym):null,
-      p1f:(ph.id==='prep'||ph.id==='phase1')?_wrP1Forecast(ym):null,
+      p1f:(ph.id==='prep'||ph.id==='phase1')?_wrP1Forecast(ym):null,p1prev:(ph.id==='prep'||ph.id==='phase1')?_wrP1Prev(ym):null,
       p90:(ph.id==='phase2')?_wrP90(ym):null,p2tree:(ph.id==='phase2'&&typeof _p2TreeHtml==='function')?(()=>{const html=_p2TreeHtml(ym);const d=(window._p2TreeData||{})[ym]||null;return d?{html,...d}:null;})():null,
       finalKgi:(typeof _gradKpiFor==='function')?_gradKpiFor(ym):null,
       stagePast:_wrStagePast(ym,Math.ceil((lim-now)/86400000)),bySup:_wrBySup(st),byMg:_wrByMg(st),byTeacher:_wrByTeacher(st),tiers:_wrTiers(st),courseSpeed:_wrCourseSpeed(rs),cross:_wrCross(st),treeRef:(()=>{try{window._wrTreeRefCache={};return _wrTreeRef(ym);}catch(e){return null;}})(),crossFp:_wrCross(st).fp,stu:(()=>{const nk=s=>String(s||'').replace(/[\s　]/g,'');const si=(typeof studentInfoMap!=='undefined')?studentInfoMap:{};const cg=s=>{s=String(s||'').replace(/講座_/g,'').replace(/コース/g,'');return /特進|コミット/.test(s)?'特進・コミット':(/プレミアム/.test(s)?'プレミアムプラス':(/ベーシック/.test(s)?'ベーシック':''));};const gg=r=>{const g=(typeof _normalizeGenre==='function'?_normalizeGenre(r._genre||''):(r._genre||''));return /^（|その他|未設定/.test(g)?'':g;};return st.map(x=>{const a=si[nk(x.r._name)]||{};const s=x.s||{};const fp=!!(x.r._firstPost||s.r100||s.r1||s.r3||s.r5||s.mk);return [a._ageBand||'',a._job||'',cg(x.r._course),gg(x.r),(fp?1:0)|(s.r100||s.r1||s.r3||s.r5||s.mk?2:0)|(s.r1||s.r3||s.r5||s.mk?4:0)|(s.r3||s.r5||s.mk?8:0)|(s.r5||s.mk?16:0)|(s.mk?32:0)];});})(),crossBoth:_wrCrossBoth(st),gm3k:_wrGenreModels(st,ym),postDist:_wrPostDist(rs),dist2:_wrDist(rs,ym),fwAtPost:_wrFwAtPost(rs,ym),attrPast:_wrAttrPast(ym),stats:(ph.id==='prep'||ph.id==='phase1')?null:_wrStats(ym),speed:_wrSpeed(rs,ym),attr:_wrAttr(rs,st),mkProfile:{postMed:med(st.filter(x=>x.s.mk).map(x=>x.r._postCount)),fpMed:_wrSpeed(st.filter(x=>x.s.mk).map(x=>x.r),ym).fpMed}};
@@ -10233,7 +10490,7 @@ function renderPostCourseBreakdown(){
   const base=activeGradCohort
     ? postStandaloneRows.filter(r=>_gradMonthForPostRow(r)===activeGradCohort)
     : (mo?postStandaloneRows.filter(r=>r._firstPostMonth===mo):postStandaloneRows);
-  const rows=base.filter(r=>!OUTLIER_COURSES.includes(r._course||'')&&!r._multiCourse);
+  const rows=base.filter(r=>!r._outC&&!r._multiCourse);
   const courses=[...new Set(rows.map(r=>r._course).filter(Boolean))].sort();
   const section=document.getElementById('pov-course-section');
   if(!section)return;
@@ -10461,7 +10718,7 @@ function _renderPostCoursePosts(rows){
   const sub=document.getElementById('pov-course-posts-sub');
   if(!card||!list)return;
   // 外れ値コース・複数コース申込は除外。投稿数が未入力（空欄）の人も分母から除外（0投稿は含める）
-  const valid=rows.filter(r=>!OUTLIER_COURSES.includes(r._course||'')&&!r._multiCourse&&r._postCount!=null);
+  const valid=rows.filter(r=>!r._outC&&!r._multiCourse&&r._postCount!=null);
   const map={};
   valid.forEach(r=>{
     const c=(r._course||'').trim();
@@ -16613,7 +16870,7 @@ function processPost2026Data(raw,fields,fname){
       _availSteps:availSteps
     };
   }).filter(Boolean);
-  _markNppDupWithPP2();
+  _mergeAppIntoPP2();
 
   toast(`✅ 投稿プログラム② ${post2026AllRows.length}件を読み込みました`,'success');
   // 卒業月バナー（準備期間の投稿プログラム②セクション）を再描画
@@ -16741,7 +16998,6 @@ function processNewPPData(raw,fields,fname){
       _course:_normCourse(_course),_className:_className,_mg:_mg,
       _availSteps:availNppSteps};
   });
-  _mergeAppIntoNpp();
   _markNppDupWithPP2();
 
   // 月フィルター構築
