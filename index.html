@@ -2005,6 +2005,7 @@ async function _loadStudentInfo(spreadsheetUrl,key){
     const f=json.values[0];
     const raw=json.values.slice(1).map(row=>{const o={};f.forEach((h,i)=>{o[h]=row[i]??'';});return o;});
     processStudentInfoData(raw,f);
+    _applyCsCoExclusion(true);
     _loadAppProg(_url,key);
     _loadLstepCsv(_url,key);
     try{const el=document.getElementById('student-info-status');if(el)el.textContent='読込済み：'+Object.keys(studentInfoMap).length+'名（'+_tab+'）';}catch(e){}
@@ -2081,7 +2082,9 @@ async function _loadLstepCsv(spreadsheetUrl,key){
       rows.push({id:mid,mark,co:isCo,chuto:/中途解約/.test(mark),ym:d?ym(d):'',survey:sv});
     }
     LSTEP_ROWS=rows;window.LSTEP_CO_IDS=co;
+    window.LSTEP_CO_DONE_IDS=new Set(rows.filter(x=>x.id&&/クーリングオフ【完了】/.test(x.mark)).map(x=>x.id));
     if(_appRowsAll.length)_applyAppExclusions();
+    _applyCsCoExclusion(true);
     try{if(typeof activeGradCohort!=='undefined'&&activeGradCohort&&typeof _renderKPIPhaseBanner==='function')_renderKPIPhaseBanner(activeGradCohort);}catch(e){}
   }catch(e){console.warn('[Lステップ全データ] 読込エラー:',e.message);}
 }
@@ -2206,10 +2209,14 @@ function processStudentInfoData(raw,fields){
   const cMg=_f(['担当MG名','担当MG','MG名']);
   window._studentInfoFields=fields;
   studentInfoMap={};
+  // クーリングオフ判定用（CS数値管理の分母から外す）：管理ID・クラス名・クーリングオフ日
+  const cMid=fields.find(f=>f==='管理ID')||'', cCls=_f(['クラス名']), cCoDay=_f(['クーリングオフ日']);
+  window._siRows=[];
   raw.forEach(r=>{
     const name=cName?String(r[cName]||'').trim():'';
     if(!name)return;
     const key=name.replace(/[\s　]/g,'');
+    window._siRows.push({key,mid:cMid?String(r[cMid]||'').trim():'',co:(cCoDay&&String(r[cCoDay]||'').trim()!=='')||(cCls&&/クーリングオフ/.test(String(r[cCls]||'')))});
     const g=(cGender?String(r[cGender]||'').trim():'')||_guessGender(name);
     studentInfoMap[key]={
       _job:(cJob?String(r[cJob]||'').trim():'')||'',
@@ -6777,6 +6784,13 @@ function _p2TreeHtml(ym){try{
 // コーチング：卒業月ごとの投稿数の目標（初回HRから90・120・150・180日）
 // 35投稿達成率（KGI）から、90日の10投稿はKGI×1.23、120日の20投稿・150日の27投稿はKGIと同じ（特進・コミット299名の実績）
 const XA_COACH_KGI={'2026/11':32.8,'2026/12':34.4,'2027/01':35.8,'2027/02':37.4,'2027/03':38.8,'2027/04':40.4,'2027/05':41.8,'2027/06':43.4,'2027/07':44.8,'2027/08':46.4,'2027/09':47.8,'2027/10':49.5};
+// コーチングの投稿数の区切り（90・120・150・180日）：ジョーズくんとつながった生徒は、ジョーズくんの「完了した投稿数」で数える。
+//   ジョーズくんには投稿日がないので、使うのは区切りが「今日」のときと、最後の180日のときだけ。すでに過ぎた途中の区切りは、これまでどおり投稿数シートの日付で数える。
+function _coachPostsAt(r,p,lim,isNow,isFinal){
+  if(r&&r._jaws&&r._jaws.postsCompleted!=null&&(isNow||isFinal))return r._jaws.postsCompleted;
+  if(!p||!p._posts)return null;
+  return p._posts.filter(x=>{if(x==null||x==='')return false;const t=x instanceof Date?x:new Date(x);return !isNaN(t)&&t.getFullYear()>=2000&&t<=lim;}).length;
+}
 function _xaCoachActual(ym,d,N){
   if(typeof csNumRows==='undefined'||!csNumRows.length)return null;
   const DAY=864e5,now=new Date();const nk=s=>String(s||'').replace(/[\s　]/g,'');const ks=n=>{const s=String(n||'');return [nk(s),nk(s.replace(/[（(].*?[）)]/g,'')),nk((s.match(/[（(](.*?)[）)]/)||[])[1]||''),...s.split('/').map(nk)].filter(Boolean);};
@@ -6787,7 +6801,7 @@ function _xaCoachActual(ym,d,N){
     const k=A.filter(p=>{const s=toD(p._start2),dn=toD(p._done);return dn&&(dn-s)/DAY<=d;}).length;return {k,n:A.length,v:+(k/A.length*100).toFixed(1)};}
   const PS=window._xaCoachPS||(window._xaCoachPS=(()=>{const M={};(typeof postStandaloneRows!=='undefined'?postStandaloneRows:[]).forEach(p=>ks(p._name).forEach(k=>{if(!M[k])M[k]=p;}));return M;})());
   const L=csNumRows.filter(r=>r._gradYm===ym&&/特進|コミット/.test(String(r._course||''))&&_inCoachTeam(r._name));if(!L.length)return null;
-  let k=0;L.forEach(r=>{const g=toD(r._gradDate)||new Date(y,m,0);const ge=new Date(g.getFullYear(),g.getMonth(),g.getDate(),23,59,59);const hr=new Date(ge.getTime()-180*DAY);const lim=new Date(Math.min(now.getTime(),hr.getTime()+d*DAY));let p=null;for(const x of ks(r._name))if(PS[x]){p=PS[x];break;}if(p&&p._posts&&p._posts.map(toD).filter(t=>t&&t<=lim).length>=N)k++;});
+  let k=0;L.forEach(r=>{const g=toD(r._gradDate)||new Date(y,m,0);const ge=new Date(g.getFullYear(),g.getMonth(),g.getDate(),23,59,59);const hr=new Date(ge.getTime()-180*DAY);const lim=new Date(Math.min(now.getTime(),hr.getTime()+d*DAY));let p=null;for(const x of ks(r._name))if(PS[x]){p=PS[x];break;}const c=_coachPostsAt(r,p,lim,lim.getTime()===now.getTime(),d>=180);if(c!=null&&c>=N)k++;});
   return {k,n:L.length,v:+(k/L.length*100).toFixed(1)};
 }
 function _xaCoachPostTargets(){window._xaCoachPG=null;window._xaCoachPS=null;
@@ -6854,7 +6868,7 @@ function _xaCoachGradTable(){
     const L=csNumRows.filter(r=>r._gradYm===ym&&/特進|コミット/.test(String(r._course||'')));if(!L.length)return;
     const [y,m]=ym.split('/').map(Number);const g0=new Date(y,m,0);const hr0=new Date(g0.getTime()-180*DAY);const el=Math.floor((now-hr0)/DAY);if(el<0)return;
     const kgi=XA_COACH_KGI[ym];const cur=STEP.find(([d])=>el<=d)||STEP[3];const active=el<=185;
-    const cnt=(d,n)=>L.filter(r=>{const g=toD(r._gradDate)||g0;const ge=new Date(g.getFullYear(),g.getMonth(),g.getDate(),23,59,59);const hr=new Date(ge.getTime()-180*DAY);const lim=new Date(Math.min(now.getTime(),hr.getTime()+d*DAY));const p=lk(r);return p&&p._posts&&p._posts.map(toD).filter(x=>x&&x<=lim).length>=n;}).length;
+    const cnt=(d,n)=>L.filter(r=>{const g=toD(r._gradDate)||g0;const ge=new Date(g.getFullYear(),g.getMonth(),g.getDate(),23,59,59);const hr=new Date(ge.getTime()-180*DAY);const lim=new Date(Math.min(now.getTime(),hr.getTime()+d*DAY));const c=_coachPostsAt(r,lk(r),lim,lim.getTime()===now.getTime(),d>=180);return c!=null&&c>=n;}).length;
     if(el<=60){const D=el<=30?30:60,TG=D===30?20:70;const sY=m-6<=0?y-1:y,sM=m-6<=0?m+6:m-6;const A=Object.values(P).filter(p=>{const s=toD(p._start2);return /特進|コミット/.test(String(p._course||''))&&s.getFullYear()===sY&&s.getMonth()+1===sM;});const mat=A.filter(p=>(now-toD(p._start2))/DAY>=D);const base=mat.length?mat:A;
       const k=base.filter(p=>{const s=toD(p._start2),dn=toD(p._done);return s&&dn&&(dn-s)/DAY<=D;}).length;
       rows.push('<tr style="border-bottom:1px solid #eef0f3;"><td style="padding:14px 12px;white-space:nowrap;"><div style="font-size:15px;font-weight:800;">'+y+'年'+m+'月卒業</div><div style="font-size:11px;color:#94a3b8;">'+sM+'月にプログラム開始した人／'+(mat.length===A.length?'全員'+D+'日経過':D+'日経過 '+mat.length+'/'+A.length+'名')+'</div></td><td style="padding:14px 12px;text-align:right;font-size:13px;color:#6c707b;">'+A.length+'名</td><td style="padding:14px 12px;">'+pill(D+'日時点',true)+'</td><td style="padding:10px 12px;">'+mrow(D+'日以内プログラム完了率',k,base.length,TG,true)+'</td></tr>');return;}
@@ -7284,6 +7298,7 @@ function _openApiSettings(){
   const url=prompt('APIのURL（AWS Lambda の関数URL）',c.url||'');if(url===null)return;
   const tk=prompt('書き込み用の合言葉（WRITE_TOKEN）',c.token||'');if(tk===null)return;
   localStorage.setItem(API_CFG_LS,JSON.stringify({url:url.trim(),token:tk.trim()}));
+  if(url.trim()&&/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)){_loadJaws(false).then(d=>alert(d?'ジョーズくんのデータを読み込みました（送信はしていません）':'ジョーズくんのデータが読めませんでした。コンソールを確認してください'));return;}
   if(url.trim())_apiPush().then(()=>alert('APIに送りました。読み取りは「'+url.trim()+'?token=読み取り用の合言葉」で確認できます。'));
 }
 // ══ ジョーズくん（MGダッシュボード）のデータ：AWS Lambdaが1時間ごとに取って保存したものを、管理者だけが読む ══
@@ -7297,7 +7312,7 @@ async function _loadJaws(refresh){
     const nk=s=>String(s||'').replace(/[\s　]/g,'');jawsByMid={};jawsById={};jawsByName={};jawsMgs={};
     _jawsArr(jawsData,['students','rows','studentRows']).forEach(s=>{if(s.managementId)jawsByMid[String(s.managementId)]=s;if(s.id!=null)jawsById[String(s.id)]=s;const n=nk(s.name||s.displayName);if(n&&!jawsByName[n])jawsByName[n]=s;});
     _jawsArr(jawsData,['mgs','mgRows','mgSummary']).forEach(m=>{const id=m.id??m.mgId;if(id!=null)jawsMgs[String(id)]=m;});
-    window.jawsData=jawsData;return jawsData;
+    window.jawsData=jawsData;try{_applyJawsPosts(true);}catch(e){console.warn('[ジョーズくん] 投稿数の反映',e);}return jawsData;
   }catch(e){console.warn('[ジョーズくん]',e);return null;}
 }
 // 生徒をジョーズくんの行に結び付ける：管理ID → 名前（管理IDが空の生徒だけ）
@@ -7306,6 +7321,64 @@ function _jawsOf(r){if(!jawsData||!r)return null;const nk=s=>String(s||'').repla
   if(mid&&jawsByMid[mid])return jawsByMid[mid];
   const n=nk(r._name);return jawsByName[n]||jawsByName[nk(String(r._name||'').replace(/[（(].*?[）)]/g,''))]||null;}
 function _jawsMgOf(s){if(!s)return null;const id=s.mgId??(s.mg&&s.mg.id);return id!=null?(jawsMgs[String(id)]||null):null;}
+// 投稿数はジョーズくんを正にする：CS数値管理の行に、ジョーズくんの「完了した投稿数（postsCompleted）」を入れる。
+//   結び付けの順番：
+//   ① 生徒情報の管理ID → ジョーズくんの managementId
+//   ② 名前＋クラス名：ジョーズくんのクラス名（例「まろI組」）と、CSの「講師名＋組」を比べる。
+//      講師名の書き方の違い（「リョウ。」と「リョウ」、「はな（冷凍）」と「はな（冷凍レシピ）」、カタカナ／ひらがな、全角／半角）は同じとみなす。
+//      講師名がローマ字（yuri と ゆり など）のときは、組の文字が同じなら一致とみなす。候補が1人に絞れたときだけ結び付ける。
+//   ③ ジョーズくん側にクラスがない（またはCS側に組がない）人：名前が両方で1人だけのときに名前で結び付ける。
+//   ④ 名前の打ち間違い：CSの名前がジョーズくんにいないとき、同じクラスで名前が1文字違いの人が1人だけなら結び付ける。
+//   ジョーズくんにいない生徒は、シートの投稿数のまま。
+//   ジョーズくんの投稿数には日付がないので、「○日時点の投稿数」など日付で数える集計は、区切りが今日か180日のときだけジョーズくんの数を使う（_coachPostsAt）。
+let _jawsApplied={n:0,byMid:0,byClass:0,byName:0,byTypo:0,changed:0};
+function _jawsNorm(){
+  const z2h=s=>String(s||'').replace(/[Ａ-Ｚａ-ｚ０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xFEE0));
+  const hira=s=>String(s||'').replace(/[ァ-ヶ]/g,c=>String.fromCharCode(c.charCodeAt(0)-0x60));
+  const tk=t=>hira(z2h(t)).replace(/[（(].*?[）)]/g,'').replace(/[\s　。．.・、,]/g,'').toLowerCase();
+  const nk=s=>String(s||'').replace(/[\s　]/g,'').replace(/[（(].*?[）)]/g,'').replace(/(さん|様|さま)$/,'');
+  const jCls=s=>{const m=z2h(String((s&&s.className)||'')).replace(/[\s　]/g,'').match(/^(.*?)([A-Za-z])組$/);return m?{t:tk(m[1]),l:m[2].toLowerCase()}:null;};
+  const cCls=r=>{const m=z2h(String(r._class||'')).replace(/[\s　]/g,'').match(/([A-Za-z])組/);const p=(String(r._teacher||'').match(/[（(](.*?)[）)]/)||[])[1]||'';return {t:tk(r._teacher),alt:tk(p),l:m?m[1].toLowerCase():''};};
+  const asc=s=>/^[a-z]+$/.test(s);
+  const lvl=(j,c)=>{if(!j||!c.l||c.l!==j.l)return 0;if(c.t===j.t||(c.alt&&c.alt===j.t))return 3;if(c.t&&j.t&&(c.t.startsWith(j.t)||j.t.startsWith(c.t)))return 2;if(asc(c.t)||asc(j.t))return 1;return 0;};
+  return {nk,jCls,cCls,lvl};
+}
+function _applyJawsPosts(rerender){
+  const all=window._csNumRowsAll||(typeof csNumRows!=='undefined'?csNumRows:null);if(!jawsData||!all||!all.length)return;
+  const {nk,jCls,cCls,lvl}=_jawsNorm();
+  const lev1=(a,b)=>{if(a===b)return true;if(Math.abs(a.length-b.length)>1)return false;let i=0,j=0,d=0;while(i<a.length&&j<b.length){if(a[i]===b[j]){i++;j++;continue;}if(++d>1)return false;if(a.length>b.length)i++;else if(b.length>a.length)j++;else{i++;j++;}}return d+(a.length-i)+(b.length-j)<=1;};
+  const S=_jawsArr(jawsData,['students','rows','studentRows']);
+  const byMid={},byName={},byCls={};
+  S.forEach(s=>{if(s.managementId)byMid[String(s.managementId)]=s;const k=nk(s.name||s.displayName);if(k)(byName[k]=byName[k]||[]).push(s);const c=jCls(s);if(c)(byCls[c.t+'|'+c.l]=byCls[c.t+'|'+c.l]||[]).push(s);});
+  const midOf={};(window._siRows||[]).forEach(x=>{if(x.mid)(midOf[x.key]=midOf[x.key]||new Set()).add(x.mid);});
+  const csCnt={};all.forEach(r=>{const k=nk(r._name);csCnt[k]=(csCnt[k]||0)+1;});
+  const st={n:0,byMid:0,byClass:0,byName:0,byTypo:0,changed:0};
+  all.forEach(r=>{
+    if(!('_postCountSheet' in r))r._postCountSheet=r._postCount;
+    let j=null,how='';
+    const ms=midOf[String(r._name||'').replace(/[\s　]/g,'')];
+    if(ms&&ms.size===1){const m=[...ms][0];if(byMid[m]){j=byMid[m];how='管理ID';}}
+    const k=nk(r._name),c=cCls(r),L=byName[k]||[];
+    if(!j&&L.length){
+      const sc=L.map(s=>({s,v:lvl(jCls(s),c)}));const best=Math.max(0,...sc.map(x=>x.v));const cand=sc.filter(x=>best>0&&x.v===best);
+      if(cand.length===1){j=cand[0].s;how=best>=2?'名前＋クラス':'名前＋組（講師名ローマ字）';}
+      else if(best===0&&L.length===1&&csCnt[k]===1&&(!jCls(L[0])||!c.l)){j=L[0];how='名前';}
+    }
+    if(!j&&!L.length&&c.l){
+      const near=[...(byCls[c.t+'|'+c.l]||[]),...(c.alt?(byCls[c.alt+'|'+c.l]||[]):[])].filter((s,i,a)=>a.indexOf(s)===i&&lev1(nk(s.name),k)&&!(byName[k]||[]).length);
+      if(near.length===1&&csCnt[k]===1){j=near[0];how='クラス＋名前の表記ゆれ';}
+    }
+    r._jaws=j;r._jawsHow=how;
+    if(j&&j.postsCompleted!=null){r._postCount=j.postsCompleted;r._postFromJaws=true;st.n++;
+      if(how==='管理ID')st.byMid++;else if(how.startsWith('名前＋'))st.byClass++;else if(how==='名前')st.byName++;else st.byTypo++;
+      if(r._postCountSheet!==j.postsCompleted)st.changed++;}
+    else if(r._postFromJaws){r._postCount=r._postCountSheet;r._postFromJaws=false;}
+  });
+  _jawsApplied=st;
+  console.log('[ジョーズくん] 投稿数を反映：'+st.n+'行（管理ID '+st.byMid+'／名前＋クラス '+st.byClass+'／名前のみ '+st.byName+'／名前の表記ゆれ '+st.byTypo+'）、シートと違った行 '+st.changed);
+  if(rerender){try{if(typeof activeGradCohort!=='undefined'&&activeGradCohort)applyGradCohort(activeGradCohort);}catch(e){}
+    try{const xm=document.getElementById('xa-main');if(xm&&xm.offsetParent&&typeof _xaRender==='function')_xaRender();}catch(e){}}
+}
 setTimeout(()=>{if(_apiCfg().url)_loadJaws(false).then(d=>{if(d)console.log('[ジョーズくん] 生徒',Object.keys(jawsById).length,'名／MG',Object.keys(jawsMgs).length,'名（取得 '+jawsFetchedAt+'）');});},4000);
 // ══ 生徒インスタAPI（levela 読み取りAPI）のデータ：AWS Lambdaが毎日（9時・21時）取って保存したものを、管理者だけが読む ══
 //   生徒の氏名・クラスが入るため、書き込み用の合言葉を設定した管理者のブラウザだけが受け取る。参考表示で、KPIの数字には使わない
@@ -7443,6 +7516,8 @@ function _apiProgramRows(){
 }
 async function _apiPush(){
   const c=_apiCfg();if(!c.url||!c.token)return;
+  // 手元の確認用（localhost）で開いたときは、本番のAPIに上書き送信しない（読み取りだけ使う）
+  if(/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)){console.log('[API連携] 手元の確認用なので送信しません');return;}
   try{
     const W=JSON.parse(localStorage.getItem('weekly_report_data_v1')||'{}');const wk=Object.keys(W).sort().pop();const w=wk?W[wk]:{};
     const M=JSON.parse(localStorage.getItem('monthly_report_data_v1')||'null');
@@ -11352,6 +11427,8 @@ function _applyPostOverrides(){
     p._posts=out;
     if(p._postCount==null||p._postCount<o.posts)p._postCount=o.posts;
     p._postOverride=o.note;});
+  // ジョーズくんの投稿数を正にする（手入力の補正より優先）
+  try{if(typeof jawsData!=='undefined'&&jawsData)_applyJawsPosts(false);}catch(e){}
 }
 // csnumシート取込用：列名の空白を除去して全タブで同一キーにする
 const _nspK=s=>String(s||'').replace(/[\s　]/g,'');
@@ -11443,6 +11520,29 @@ function processCsNumData(rawData, fields){
   // 当日の朝にまだ「未来」と判定され、当日の達成が数えられない問題を防ぐ
   csNumRows.forEach(r=>{Object.keys(r).forEach(k=>{const v=r[k];if(v instanceof Date&&!isNaN(v)&&(v.getHours()||v.getMinutes()||v.getSeconds()))r[k]=new Date(v.getFullYear(),v.getMonth(),v.getDate());});});
   _applyGradCutoff(csNumRows);
+  window._csNumRowsAll=csNumRows;
+  _applyCsCoExclusion(false);
+}
+// 12/21〜 クーリングオフ済みの人をCS数値管理（卒業月ごとの分母）から外す。CS数値管理には管理IDが無いので名前で照合する。
+// クーリングオフ済み＝生徒情報の「クーリングオフ日」が入っている／クラス名が「クーリングオフ」／Lステップの対応マークが「クーリングオフ【完了】」。
+// 同じ名前でクーリングオフではない生徒が生徒情報にもいる場合（再入会・同姓同名）と、進んだ記録がある人は外さない。中途解約は外さない。
+let _csCoExcluded=[];
+function _applyCsCoExclusion(rerender){
+  const all=window._csNumRowsAll;if(!all||!all.length)return;
+  const si=window._siRows||[];const done=window.LSTEP_CO_DONE_IDS||new Set();
+  const coK=new Set(),okK=new Set();
+  si.forEach(x=>{if(x.co||(x.mid&&done.has(x.mid)))coK.add(x.key);else okK.add(x.key);});
+  const nk=s=>String(s||'').replace(/[\s　]/g,'');
+  // 開始日・初投稿・フォロワーなど進んだ記録がある人は、同姓同名の別人の可能性があるので外さない（クーリングオフは入会直後のため記録が無い）
+  const moved=r=>!!(r._start||r._account||r._declare||r._firstPost||r._f100||r._f1000||r._f10000||r._mankuForm||(r._postCount||0)>0||(r._todayFollower||0)>0);
+  const isCo=r=>{const k=nk(r._name);return coK.has(k)&&!okK.has(k)&&!moved(r);};
+  _csCoExcluded=all.filter(isCo);
+  const next=all.filter(r=>!isCo(r));
+  const changed=next.length!==csNumRows.length;
+  csNumRows=next;
+  if(_csCoExcluded.length)console.log('[クーリングオフ] CS数値管理から',_csCoExcluded.length,'名を外しました');
+  try{if(typeof jawsData!=='undefined'&&jawsData){_applyJawsPosts(false);if(rerender&&!changed){try{if(typeof activeGradCohort!=='undefined'&&activeGradCohort)applyGradCohort(activeGradCohort);}catch(e){}}}}catch(e){}
+  if(rerender&&changed){try{if(typeof activeGradCohort!=='undefined'&&activeGradCohort)applyGradCohort(activeGradCohort);}catch(e){console.warn('[クーリングオフ] 再描画エラー:',e.message);}}
 }
 
 // 万垢達成は「卒業日時点（受講期間内）」で判定する。
